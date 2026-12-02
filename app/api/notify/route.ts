@@ -12,6 +12,8 @@ import {
   type DispatchSlotInfo,
 } from "@/lib/dispatch-schedule";
 import { firstDeliveryRitualNote } from "@/lib/first-delivery";
+import { confirmedRoundAt, roundSuffix as roundSuffixOf } from "@/lib/round-label";
+import { CONFIRMED_STATUSES } from "@/lib/roster-maps";
 import {
   isNoticeFresh,
   isRoundNoticeFresh,
@@ -52,26 +54,72 @@ type Body = {
 //   회차별 권위값인 shipment_log.shipped_at → 없으면 주문 행의 shipped_at/ship_date 순.
 //   ★ 이 판정이 서버에 있어야 어떤 경로(행 처리·일괄 정리·주문목록·향후 신규 코드)로
 //     들어와도 '지난 배송 문자'가 새 나가지 않는다. 화면 쪽 판정은 미리보기일 뿐이다.
+type DispatchRowInfo = {
+  found: boolean; // 그 회차의 출고 기록(shipment_log 행)이 있는가
+  shipDate: string | null;
+  shippedAt: string | null;
+  courier: string | null;
+  trackingNo: string | null;
+};
+
 async function lastDispatchOf(
   sb: SupabaseClient,
   orderId: string,
   shipDate?: string
-): Promise<{ shipDate: string | null; shippedAt: string | null }> {
+): Promise<DispatchRowInfo> {
   // 회차를 지정했으면 그 회차 행을, 아니면 '발송일이 가장 늦은' 출고 회차를 본다.
   //   ★ 기록한 시각(shipped_at) 순으로 고르면 안 된다 — 지난 날짜의 빠진 기록을 뒤늦게 채우면
   //     그 옛 회차가 '가장 최근에 기록한 회차'가 되어, 정작 이번 주 회차의 안내가 옛 회차로
   //     판정된다(2026-12-02: 10월 회차를 채운 구독의 최신 기록이 10/13·10/19 가 됐다).
-  const q = sb.from("shipment_log").select("ship_date, shipped_at").eq("order_id", orderId);
-  const { data } = shipDate
-    ? await q.eq("ship_date", shipDate).maybeSingle()
-    : await q
+  //   ★ 회차를 지정하지 않았으면 '오늘까지'의 회차에서 고른다 — 며칠 앞 회차를 미리 처리해 둔
+  //     주문은 그 앞날 회차가 최신으로 잡혀, 오늘 닫는 회차의 안내가 엉뚱한 회차로 판정된다.
+  //     오늘까지의 기록이 하나도 없을 때만 전체에서 고른다.
+  const FIELDS = "ship_date, shipped_at, courier, tracking_no";
+  type Row = {
+    ship_date: string | null;
+    shipped_at: string | null;
+    courier: string | null;
+    tracking_no: string | null;
+  };
+  let data: Row | null = null;
+  if (shipDate) {
+    const r = await sb
+      .from("shipment_log")
+      .select("ship_date, shipped_at, courier, tracking_no")
+      .eq("order_id", orderId)
+      .eq("ship_date", shipDate)
+      .maybeSingle();
+    data = (r.data as Row | null) ?? null;
+  } else {
+    const todayISO = kstTodayISO();
+    const upToToday = await sb
+      .from("shipment_log")
+      .select(FIELDS)
+      .eq("order_id", orderId)
+      .not("shipped_at", "is", null)
+      .lte("ship_date", todayISO)
+      .order("ship_date", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    data = (upToToday.data as Row | null) ?? null;
+    if (!data) {
+      const any = await sb
+        .from("shipment_log")
+        .select(FIELDS)
+        .eq("order_id", orderId)
         .not("shipped_at", "is", null)
         .order("ship_date", { ascending: false })
         .limit(1)
         .maybeSingle();
+      data = (any.data as Row | null) ?? null;
+    }
+  }
   return {
-    shipDate: (data?.ship_date as string | null) ?? null,
-    shippedAt: (data?.shipped_at as string | null) ?? null,
+    found: data != null,
+    shipDate: data?.ship_date ?? null,
+    shippedAt: data?.shipped_at ?? null,
+    courier: data?.courier ?? null,
+    trackingNo: data?.tracking_no ?? null,
   };
 }
 
@@ -311,7 +359,7 @@ async function handleOrder(
   //   밀린 배송 기록을 한꺼번에 정리(백필)해도 지나간 문자가 새 나가지 않게 하는 마지막 관문.
   //   회차 발송일(shipment_log)을 여기서 한 번만 조회해 아래 회차 표기에도 재사용한다.
   //   관리자가 문자 이력 화면에서 직접 누른 재발송(resend)만 이 규칙을 건너뛴다.
-  let lastDispatch: { shipDate: string | null; shippedAt: string | null } | null = null;
+  let lastDispatch: DispatchRowInfo | null = null;
   if (kind === "shipped" || kind === "delivered") {
     lastDispatch = await lastDispatchOf(sb, orderId, shipDate);
     const dispatchedAt =
@@ -442,9 +490,19 @@ async function handleOrder(
   }
 
   // shipped — 발송 안내 (알림톡 SHIPPED, 미승인/송장 누락 시 LMS 폴백).
-  const courier = courierLabel(o.courier as string | null);
-  const tracking = (o.tracking_no as string | null) ?? "";
-  const url = trackingUrl(o.courier as string | null, tracking);
+  //   ★ 정기 회차의 택배사·송장은 '그 회차의 기록'(shipment_log)에서 읽는다. 주문 행에는 가장
+  //     최근에 누른 회차의 송장 하나만 남아 있어, 그 회차 기록에 송장이 없는데(시스템이 메운
+  //     회차, 송장 없이 누른 회차) 주문 행 값을 쓰면 지난 회차의 송장번호가 이번 회차 문자에
+  //     실린다. 기록이 없을 때와 단품은 지금처럼 주문 행 값을 쓴다.
+  const useRowTracking = o.order_type === "구독" && lastDispatch?.found === true;
+  const courierId = useRowTracking
+    ? (lastDispatch?.courier ?? (o.courier as string | null))
+    : (o.courier as string | null);
+  const courier = courierLabel(courierId);
+  const tracking = useRowTracking
+    ? (lastDispatch?.trackingNo ?? "")
+    : ((o.tracking_no as string | null) ?? "");
+  const url = trackingUrl(courierId, tracking);
 
   // 구독 발송이면 "총 N회 중 M번째"를 본문에 덧붙인다(서버 권위 재계산).
   //   회차는 발송일(shipped_at, 없으면 ship_date/오늘) 기준으로 산출 — DispatchPanel 과 동일 SSOT.
@@ -476,12 +534,17 @@ async function handleOrder(
     //   · 총 회차는 '슬롯 기준'(원주문 block_weeks + extended_weeks)이라야 마이페이지·배송판과
     //     같은 숫자가 나온다. 연장주문의 block_weeks 는 이번 연장분일 뿐이라 총회차가 아니다.
     const SLOT_FIELDS =
-      "order_id, status, started_at, first_ship_date, paused, paused_at, paused_days, extended_weeks";
+      "id, order_id, status, started_at, first_ship_date, paused, paused_at, paused_days, extended_weeks, rounds_confirmed_count, rounds_confirmed_at";
     const renewsSlotId = (o as { renews_slot_id?: number | null }).renews_slot_id ?? null;
     const { data: slotRows } = renewsSlotId
       ? await sb.from("subscription_slots").select(SLOT_FIELDS).eq("id", renewsSlotId)
       : await sb.from("subscription_slots").select(SLOT_FIELDS).eq("order_id", orderId);
-    const slots = (slotRows ?? []) as (DispatchSlotInfo & { order_id: string | null })[];
+    const slots = (slotRows ?? []) as (DispatchSlotInfo & {
+      id: number;
+      order_id: string | null;
+      rounds_confirmed_count: number | null;
+      rounds_confirmed_at: string | null;
+    })[];
 
     let baseWeeks = (o.block_weeks as number | null) ?? 0;
     if (renewsSlotId && slots[0]?.order_id) {
@@ -498,15 +561,52 @@ async function handleOrder(
       shipISO
     );
     if (picked) {
-      const sch = dispatchScheduleForSlot(picked.slot, picked.blockWeeks, shipISO);
-      if (sch.total > 0) {
-        // 마지막 회차는 그렇게 알린다 — 손님이 '언제 끝나는지'를 문자로 알 수 있게.
-        roundSuffix =
-          sch.round >= sch.total
-            ? ` (${sch.total}회 중 마지막 ${sch.round}번째)`
-            : ` (${sch.total}회 중 ${sch.round}번째)`;
+      // 마지막 회차는 그렇게 알린다 — 손님이 '언제 끝나는지'를 문자로 알 수 있게.
+      let round: number | null = null;
+      const slot = picked.slot;
+      if (slot.rounds_confirmed_count != null && slot.rounds_confirmed_at) {
+        // ★ 회차를 확정한 구독은 배송판과 같은 식으로 센다(확정 회차 + 그 뒤 출고 기록).
+        //   예전엔 여기서도 달력으로 세어 배송판과 어긋났다 — 2026-12-02 에 8회를 다 받은
+        //   손님에게 "8회 중 1번째"(+ '첫 박스' 안내)가, 12회를 다 받은 손님에게 "12회 중 7번째"가
+        //   나갔다. 순번을 알 수 없는 회차(확정일보다 앞선 발송일)에는 표기를 붙이지 않는다.
+        const { data: renewals } = await sb
+          .from("orders")
+          .select("id, block_weeks, status")
+          .eq("renews_slot_id", slot.id);
+        const confirmedRenewals = ((renewals ?? []) as {
+          id: string;
+          block_weeks: number | null;
+          status: string;
+        }[]).filter((r) => (CONFIRMED_STATUSES as readonly string[]).includes(r.status));
+        // 총 회차 = 원주문 + 입금확인된 연장주문(배송판 blocksBySlot 과 같은 합).
+        const chainTotal =
+          baseWeeks + confirmedRenewals.reduce((sum, r) => sum + (r.block_weeks ?? 0), 0);
+        const chainIds = [slot.order_id, ...confirmedRenewals.map((r) => r.id)].filter(
+          (id): id is string => typeof id === "string"
+        );
+        const confirmedAt = slot.rounds_confirmed_at.slice(0, 10);
+        const { data: logs } = await sb
+          .from("shipment_log")
+          .select("ship_date")
+          .in("order_id", chainIds)
+          .gt("ship_date", confirmedAt)
+          .lt("ship_date", shipISO);
+        round = confirmedRoundAt({
+          confirmedCount: slot.rounds_confirmed_count,
+          confirmedAt,
+          shipISO,
+          shippedDates: ((logs ?? []) as { ship_date: string }[]).map((l) => l.ship_date),
+          total: chainTotal,
+        });
+        roundSuffix = roundSuffixOf(round, chainTotal);
+      } else {
+        // 확정 전 구독 — 지금까지처럼 달력으로 센다.
+        const sch = dispatchScheduleForSlot(picked.slot, picked.blockWeeks, shipISO);
+        round = sch.total > 0 ? sch.round : null;
+        roundSuffix = roundSuffixOf(round, sch.total);
+        if (sch.round === 1) round = 1;
       }
-      if (sch.round === 1) {
+      if (round === 1) {
         firstNote = firstDeliveryRitualNote();
         isFirstDelivery = true;
       }

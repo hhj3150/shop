@@ -435,6 +435,8 @@ export function DispatchPanel({
   function trackingOf(r: DispatchRow): string {
     const typed = tracking[r.key];
     if (typed != null) return typed;
+    // 시스템이 메운 회차는 주문 행을 건드리지 않았다 — 거기 남은 송장은 '직전 회차'의 것이다.
+    if (autoRecordedKeys.has(shipKey(r))) return "";
     return isShipped(r) ? (r.o.tracking_no ?? "") : "";
   }
 
@@ -610,6 +612,12 @@ export function DispatchPanel({
     });
   }
   function deliveredNoticeGoes(r: DispatchRow): boolean {
+    // 이미 도착 확인한 회차에는 다시 보내지 않는다 — 같은 명단을 두 번 '배송완료'로 돌리면
+    //   (남은 건을 마저 닫으려고) 먼저 닫은 손님에게 완료 문자가 한 번 더 나갔다.
+    if (isDelivered(r)) return false;
+    // 출고 기록이 없는 정기 회차는 서버가 어차피 보내지 않는다(그 회차의 출고 시각을 모른다) —
+    //   확인창의 건수가 실제와 어긋나지 않게 여기서도 뺀다.
+    if (r.o.order_type === "구독" && !isShipped(r)) return false;
     if (!isNoticeFresh(dispatchedAtOf(r), todayISO())) return false;
     return r.o.order_type !== "구독" || isRoundNoticeFresh("delivered", r.shipISO, todayISO());
   }
@@ -1018,7 +1026,7 @@ export function DispatchPanel({
       );
       // 배송완료로 전환된 건은 회차별 도착시각(shipment_log.delivered_at)을 기록하고
       //   고객에게 배송 완료 안내 발송(업데이트 성공분만). delivered_at 으로 고객 '내 배송
-      //   현황'의 배송완료 표시가 켜진다. (같은 회차 중복 발송은 회차 이력 isShipped 로 막는다)
+      //   현황'의 배송완료 표시가 켜진다. (이미 도착 확인한 회차에는 다시 보내지 않는다 — deliveredNoticeGoes)
       if (status === "배송완료") {
         await Promise.all(
           rows.map(async (r, i) => {

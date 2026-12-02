@@ -8,17 +8,26 @@
 //     손님(조성용·이태훈·홍성현 님)이 다음 주 명단에 다시 떴다 — 끝난 구독에 한 상자 더 갈 뻔했다.
 //
 //   원칙(회장님 2026-11-24): "배송해야 할 것은 모두 배송했다. 기록이 빠졌을 뿐이다."
-//     → 그날 명단에 있었고, 다음 날 밤까지 아무도 출고를 누르지 않은 정기 회차는 '보낸 것'으로
+//     → 그날 명단에 있었는데 그날 밤까지 아무도 출고를 누르지 않은 정기 회차는 '보낸 것'으로
 //       기록한다. 달력으로 회차를 세던 때에는 원래 그랬다(날짜가 지나면 나간 것으로 쳤다).
 //
-//   하지 않는 것:
-//     · 문자를 보내지 않는다 — 이미 받은 상자에 뒤늦은 '발송' 문자는 혼란만 준다.
+//   ★ '그날 밤, 그날 것만' — 지난 날짜를 다시 계산하지 않는다.
+//     첫 설계는 다음 날 밤에 지난 며칠의 명단을 다시 만들어 메웠다. 독립 검토가 막았다:
+//     지난 날짜의 명단을 '지금 상태'로 다시 만들면 그 사이 바뀐 것이 과거로 새어 든다.
+//       · '이번 주 건너뛰기'는 다음 날 00:15 에 자동 재개된다 → 건너뛴 회차가 미기록 출고로 보여
+//         받은 것으로 적힌다(손님이 결제 회차를 잃는다. 건너뛸 때마다).
+//       · 배송 요일이 지난 뒤 입금된 연장분의 첫 회차가 입금 전 날짜에 나간 것으로 적힌다.
+//     그래서 명단이 가장 신선한 그날 22:00(KST)에 그날 것만 기록한다. 건너뛰기·정지는 아직
+//     정지 상태이고, 출고는 14~16시에 눌리므로(최근 5주 226건 전부) 그날 출고는 끝난 뒤다.
+//     예약 실행이 하루 빠지면 그날 미기록분은 메우지 않는다 — 사람이 회차 확정으로 바로잡는다.
+//
+//   하지 않는 것(어긋나는 방향은 전부 '기록하지 않음' — 손님이 결제한 회차를 잃지 않는 쪽):
+//     · 문자를 보내지 않는다.
 //     · 단품은 건드리지 않는다 — 안 눌린 단품은 실제로 아직 안 나간 이월 건일 수 있다.
 //     · 배송 중단일(lib/ship-suspension)은 건너뛴다 — 그날은 실제로 안 나갔다.
-//     · 오늘·앞날은 건드리지 않는다 — 사람이 누를 차례다. 하루의 여유를 더 준다
-//       (최근 5주 실측: 당일 출고 222건, 다음 날 28건, 그보다 늦은 건 0건).
-//     · 사람이 그 날짜 이후로 회차를 확정한 구독은 건드리지 않는다 — 확정값이 그날까지의
-//       진실이고, 그 위에 추정을 얹지 않는다(얹어도 회차는 달라지지 않는다 — 확정일 뒤만 센다).
+//     · 회차를 확정하지 않은(달력으로 세는) 구독은 건드리지 않는다 — 기록이 회차에 쓰이지 않는다.
+//     · 사람이 그 날짜(또는 그 뒤)까지 회차를 확정한 구독은 건드리지 않는다 — 확정값이 진실이다.
+//     · 그날 입금된 연장분의 첫 회차는 서버(auto_record_shipments)가 건너뛴다.
 import type { DeliveryDay } from "./cart";
 import { isShipSuspended } from "./ship-suspension";
 import {
@@ -30,37 +39,27 @@ import {
 } from "./ship-reminder";
 import type { ShipmentReschedule } from "./shipment-reschedule";
 
-// 이 기능이 생긴 날. 그 전 날짜는 자동 기록하지 않는다 — 과거 정리는 사람이 회차 확정으로 한다.
-export const AUTO_RECORD_START_ISO = "2026-12-02";
-// 어제부터 며칠 전까지 훑는가. 예약 실행이 하루 이틀 빠져도 다음 실행이 메운다.
-export const AUTO_RECORD_LOOKBACK_DAYS = 3;
+// 이 기능이 처음 도는 날. 그 전 날짜는 자동 기록하지 않는다 — 과거 정리는 사람이 회차 확정으로 한다.
+//   (12/2 수요일 명단은 그날 오후 사람이 전부 눌렀다.)
+export const AUTO_RECORD_START_ISO = "2026-12-03";
 
-function addDaysISO(iso: string, days: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-}
-
-// 자동 기록할 날짜들(오름차순) — 어제 이전의 최근 며칠, 기능 시작일 이후, 배송 중단일 제외.
-//   ★ 오름차순이어야 한다: 앞 날짜를 기록해야 뒤 날짜의 '그때까지 나간 회차'가 맞는다.
-export function autoRecordDates(
+// 오늘 자동 기록을 돌릴 날짜 — 오늘이거나, 돌리지 않는 날이면 null.
+//   ★ 오늘만 돌려준다. 지난 날짜를 돌려주는 순간 위의 '과거로 새어 드는' 결함이 되살아난다.
+export function autoRecordDate(
   todayISO: string,
   isSuspended: (iso: string) => boolean = isShipSuspended
-): string[] {
-  const out: string[] = [];
-  for (let back = AUTO_RECORD_LOOKBACK_DAYS; back >= 1; back -= 1) {
-    const d = addDaysISO(todayISO, -back);
-    if (d < AUTO_RECORD_START_ISO) continue;
-    if (isSuspended(d)) continue;
-    out.push(d);
-  }
-  return out;
+): string | null {
+  const today = todayISO.slice(0, 10);
+  if (today < AUTO_RECORD_START_ISO) return null;
+  if (isSuspended(today)) return null;
+  return today;
 }
 
 export type MissedShipment = {
   orderId: string; // 그날 명단 행의 주문(원주문 또는 그 기간의 연장주문) — 배송판이 기록하는 것과 같은 키
   orderNo: string;
   day: DeliveryDay | null;
-  slotId: number | null;
+  slotId: number;
 };
 
 // dateISO 명단의 정기 회차 중 출고 기록이 없는 것.
@@ -90,8 +89,10 @@ export function buildMissedShipments(input: {
       null;
     const slot = slotId != null ? maps.slotById.get(slotId) : undefined;
     const confirmedAt = slot?.rounds_confirmed_at ? slot.rounds_confirmed_at.slice(0, 10) : null;
+    // 회차를 확정하지 않은 구독은 달력으로 센다 — 기록이 회차에 쓰이지 않으니 만들지 않는다.
+    if (slotId == null || confirmedAt == null) continue;
     // 사람이 이 날짜(또는 그 뒤)까지 회차를 확정했다 — 그날분은 확정값에 들어 있다.
-    if (confirmedAt != null && confirmedAt >= input.dateISO) continue;
+    if (confirmedAt >= input.dateISO) continue;
     seen.add(orderId);
     out.push({ orderId, orderNo: e.order.order_no, day: e.day, slotId });
   }
