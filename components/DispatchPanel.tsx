@@ -218,6 +218,8 @@ export function DispatchPanel({
   const [reschedulingId, setReschedulingId] = useState<string | null>(null);
   // 문자 이력·재발송 모달 대상 주문(null = 닫힘).
   const [smsOrder, setSmsOrder] = useState<DispatchOrder | null>(null);
+  // 문자 이력을 연 행의 발송일 — 재발송이 그 회차를 가리키게 한다.
+  const [smsShipISO, setSmsShipISO] = useState<string | undefined>(undefined);
 
   // 주문 → 구독 슬롯(회차·제외 판정용). 연장은 원주문을 가리키므로 order_id 로 매핑.
   const slotByOrder = useMemo(() => {
@@ -1614,7 +1616,10 @@ export function DispatchPanel({
                         <span>{o.status}</span>
                         <button
                           type="button"
-                          onClick={() => setSmsOrder(o)}
+                          onClick={() => {
+                            setSmsShipISO(r.shipISO);
+                            setSmsOrder(o);
+                          }}
                           className="no-print text-[11.5px] text-mute underline-offset-2 transition-colors hover:text-ink hover:underline"
                         >
                           문자 이력
@@ -1741,7 +1746,9 @@ export function DispatchPanel({
         회차별 발송일·유입·소득공발행 칸이 함께 출력됩니다.
       </p>
 
-      {smsOrder && <SmsHistoryModal order={smsOrder} onClose={() => setSmsOrder(null)} />}
+      {smsOrder && (
+        <SmsHistoryModal order={smsOrder} shipISO={smsShipISO} onClose={() => setSmsOrder(null)} />
+      )}
     </section>
   );
 }

@@ -599,6 +599,23 @@ async function handleOrder(
           total: chainTotal,
         });
         roundSuffix = roundSuffixOf(round, chainTotal);
+        // ★ '첫 박스' 안내는 이 구독의 지난 출고 기록이 하나도 없을 때만 붙인다.
+        //   회차 숫자만 믿으면 안 된다 — 첫 배송일 아침에 0회로 확정하고 그날 출고를 누르면,
+        //   그 출고(발송일 = 확정일)는 '확정일 뒤' 기록으로 세어지지 않아 다음 주에도 1번째로
+        //   계산된다. 두 번째 상자에 "첫 박스가 곧 도착해요"가 또 나가게 된다.
+        if (round === 1) {
+          const { data: earlier } = await sb
+            .from("shipment_log")
+            .select("ship_date")
+            .in("order_id", chainIds)
+            .lt("ship_date", shipISO)
+            .limit(1);
+          if ((earlier ?? []).length > 0) {
+            // 이미 나간 상자가 있다 — 순번을 확신할 수 없으니 회차 표기도 붙이지 않는다.
+            round = null;
+            roundSuffix = "";
+          }
+        }
       } else {
         // 확정 전 구독 — 지금까지처럼 달력으로 센다.
         const sch = dispatchScheduleForSlot(picked.slot, picked.blockWeeks, shipISO);

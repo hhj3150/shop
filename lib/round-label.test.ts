@@ -132,4 +132,41 @@ describe("/api/notify — 발송 문자 회차는 확정 회차로 센다", () =
   it("정기 회차의 송장은 그 회차 기록(shipment_log)에서 읽는다", () => {
     expect(route).toMatch(/select\("ship_date, shipped_at, courier, tracking_no"\)/);
   });
+  // 회차 숫자만 믿고 '첫 박스' 안내를 붙이면, 첫 배송일 아침에 0회로 확정한 구독의 두 번째
+  //   상자에도 "첫 박스가 곧 도착해요"가 나간다(그날 출고는 '확정일 뒤' 기록으로 세어지지 않는다).
+  it("'첫 박스' 안내는 이 구독의 지난 출고 기록이 하나도 없을 때만 붙인다", () => {
+    expect(route).toMatch(/if \(round === 1\) \{\s*const \{ data: earlier \} = await sb/);
+    expect(route).toMatch(/\.in\("order_id", chainIds\)\s*\.lt\("ship_date", shipISO\)\s*\.limit\(1\)/);
+  });
+
+  // 회장님 지시(2026-12-02)를 지키는 서버 관문 — 이 줄이 빠지면 지난 회차에 문자가 다시 나간다.
+  it("정기 회차의 발송·배송완료 안내는 회차 발송일 판정을 통과해야 나간다(재발송만 예외)", () => {
+    expect(route).toMatch(
+      /!resend &&\s*o\.order_type === "구독" &&\s*!isRoundNoticeFresh\(kind, roundDate, kstTodayISO\(\)\)/
+    );
+    expect(route).toMatch(/reason: "backfill_skipped"/);
+  });
+
+  it("정기 회차의 송장은 그 회차 기록의 값을 쓰고, 주문 행 값은 기록이 없을 때만 쓴다", () => {
+    expect(route).toMatch(/const useRowTracking = o\.order_type === "구독" && lastDispatch\?\.found === true/);
+    expect(route).toMatch(/\? \(lastDispatch\?\.trackingNo \?\? ""\)/);
+  });
+});
+
+describe("문자 이력 재발송 — 연 행의 회차를 가리킨다", () => {
+  const modal = readFileSync(join(__dirname, "..", "components/SmsHistoryModal.tsx"), "utf8");
+  const panel = readFileSync(join(__dirname, "..", "components/DispatchPanel.tsx"), "utf8");
+
+  it("배송판이 그 행의 발송일을 넘기고, 재발송이 그 발송일을 실어 보낸다", () => {
+    expect(panel).toMatch(/setSmsShipISO\(r\.shipISO\)/);
+    expect(panel).toMatch(/<SmsHistoryModal order=\{smsOrder\} shipISO=\{smsShipISO\}/);
+    expect(modal).toMatch(/shipISO \? \{ shipDate: shipISO \} : \{\}/);
+  });
+
+  // 배송판이 지난 날짜의 출고에 문자 요청을 하지 않는다는 것도 여기서 고정한다.
+  it("배송판은 지난 날짜의 출고에 문자 요청 자체를 하지 않는다", () => {
+    expect(panel).toMatch(/if \(decision\.notifyShipped && shippedNoticeGoes\(r\)\) \{/);
+    expect(panel).toMatch(/sms: shippedNoticeGoes\(r\)/);
+    expect(panel).toMatch(/const sheetIsPast = useDateFilter && date < todayISO\(\)/);
+  });
 });

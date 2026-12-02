@@ -9,7 +9,18 @@ import { notify } from "@/lib/notify";
 
 type SmsOrder = { id: string; ship_name: string; order_no: string; ship_phone?: string | null };
 
-export function SmsHistoryModal({ order, onClose }: { order: SmsOrder; onClose: () => void }) {
+export function SmsHistoryModal({
+  order,
+  shipISO,
+  onClose,
+}: {
+  order: SmsOrder;
+  // 배송판의 어느 회차(발송일) 행에서 열었는지. 주면 재발송이 그 회차를 가리킨다 —
+  //   없으면 서버가 '오늘까지의 가장 늦은 회차'를 고르는데, 며칠 앞 회차를 미리 처리해 둔
+  //   행에서 재발송하면 지난 회차의 회차 표기·송장으로 나간다.
+  shipISO?: string;
+  onClose: () => void;
+}) {
   const [rows, setRows] = useState<SmsLogRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +48,12 @@ export function SmsHistoryModal({ order, onClose }: { order: SmsOrder; onClose: 
     setResending(kind);
     try {
       // 관리자가 직접 누른 재발송 — 지난 배송 차단(신선도 규칙)을 의도적으로 건너뛴다.
-      await notify({ kind, orderId: order.id, resend: true });
+      await notify({
+        kind,
+        orderId: order.id,
+        resend: true,
+        ...(shipISO ? { shipDate: shipISO } : {}),
+      });
       await load(); // 새 발송 결과(성공/실패)가 sms_log 에 적재됨 → 갱신
     } finally {
       setResending(null);
