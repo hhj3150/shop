@@ -44,8 +44,7 @@ import { decideShipOut } from "@/lib/dispatch-shipout";
 import {
   isNoticeFresh,
   isRoundNoticeFresh,
-  NOTICE_MAX_DAYS,
-  ROUND_SHIPPED_MAX_DAYS,
+  shouldSendShippedNotice,
 } from "@/lib/notice-freshness";
 import { overdueDays } from "@/lib/dispatch-overdue";
 import {
@@ -595,12 +594,20 @@ export function DispatchPanel({
     return deliveredKeys.has(shipKey(r));
   }
 
-  // 이 행을 처리하면 손님께 문자가 실제로 나가는가 — 서버(/api/notify)와 같은 규칙의 미리보기.
-  //   정기 회차는 발송일이 며칠 지났으면 '지난 날짜 기록 정리'로 보고 문자 없이 기록만 남긴다
-  //   (2026-12-02: 지난 날짜 시트에서 빠진 기록을 채우다 발송 문자 11건이 나갔다).
-  //   최종 판정은 서버가 한다 — 여기 값은 확인창·안내문에만 쓴다.
+  // 지금 보고 있는 명단이 지난 날짜인가 — 그렇다면 여기서 누르는 출고는 전부 '기록 정리'다.
+  const sheetIsPast = useDateFilter && date < todayISO();
+
+  // 이 행의 출고에 발송 문자를 보낼 것인가(lib/notice-freshness shouldSendShippedNotice).
+  //   ★ 회장님 지시(2026-12-02): "지난 거 정리한다고 출고 버튼 누르면 문자 보내지 마라."
+  //     그날 지난 날짜 명단에서 빠진 기록을 채우다 발송 문자 11건이 나갔다.
+  //   false 면 문자 요청 자체를 하지 않는다. 정기 회차는 서버(/api/notify)도 같은 규칙으로 막는다.
   function shippedNoticeGoes(r: DispatchRow): boolean {
-    return r.o.order_type !== "구독" || isRoundNoticeFresh("shipped", r.shipISO, todayISO());
+    return shouldSendShippedNotice({
+      orderType: r.o.order_type,
+      shipISO: r.shipISO,
+      sheetDateISO: useDateFilter ? date : null,
+      todayISO: todayISO(),
+    });
   }
   function deliveredNoticeGoes(r: DispatchRow): boolean {
     if (!isNoticeFresh(dispatchedAtOf(r), todayISO())) return false;
@@ -644,7 +651,10 @@ export function DispatchPanel({
       // 회차별 배송 레코드(shipment_log)에도 그 회차를 기록 — 회차 이력·고객 추적의 권위값.
       //   송장이 없으면 null 로 남고, 나중에 채우면 그 행이 갱신된다.
       await recordShipmentTracking(o.id, r.shipISO, decision.patch.courier, decision.patch.tracking_no);
-      if (decision.notifyShipped) void notify({ kind: "shipped", orderId: o.id, shipDate: r.shipISO });
+      // 지난 날짜의 출고는 기록만 남긴다 — 문자 요청을 하지 않는다.
+      if (decision.notifyShipped && shippedNoticeGoes(r)) {
+        void notify({ kind: "shipped", orderId: o.id, shipDate: r.shipISO });
+      }
       setJustShipped((prev) => new Set(prev).add(k));
       await onReload();
     } catch (e) {
@@ -707,7 +717,10 @@ export function DispatchPanel({
       const { error } = await sb.from("orders").update(decision.patch).eq("id", o.id);
       if (error) throw error;
       await recordShipmentTracking(o.id, r.shipISO, decision.patch.courier, decision.patch.tracking_no);
-      if (decision.notifyShipped) void notify({ kind: "shipped", orderId: o.id, shipDate: r.shipISO });
+      // 지난 날짜의 송장 저장도 기록 정리다 — 문자 요청을 하지 않는다.
+      if (decision.notifyShipped && shippedNoticeGoes(r)) {
+        void notify({ kind: "shipped", orderId: o.id, shipDate: r.shipISO });
+      }
       await onReload();
     } catch (e) {
       setError(e instanceof Error ? e.message : "송장 저장 실패");
@@ -898,12 +911,12 @@ export function DispatchPanel({
       return;
     }
     // 실수 방지: 일괄 발송은 고객에게 문자가 나가므로 건수를 확인받는다.
-    //   지난 날짜의 정기 회차는 문자 없이 기록만 남는다 — 그 건수도 함께 알린다.
+    //   지난 날짜의 출고는 문자 없이 기록만 남는다 — 그 건수도 함께 알린다.
     const smsCount = targets.filter((r) => shippedNoticeGoes(r)).length;
     const silentCount = targets.length - smsCount;
     const silentNote =
       silentCount > 0
-        ? `\n(발송일이 ${ROUND_SHIPPED_MAX_DAYS}일 넘게 지난 정기 회차 ${silentCount}건은 문자 없이 기록만 남깁니다)`
+        ? `\n(지난 날짜 ${silentCount}건은 문자 없이 기록만 남깁니다)`
         : "";
     if (
       !window.confirm(
@@ -935,12 +948,19 @@ export function DispatchPanel({
             const { error } = await sb.from("orders").update(decision.patch).eq("id", o.id);
             if (error) throw error;
             await recordShipmentTracking(o.id, r.shipISO, decision.patch.courier, decision.patch.tracking_no);
-            return { o, decision, shipISO: r.shipISO, error: null as { message?: string } | null };
+            return {
+              o,
+              decision,
+              shipISO: r.shipISO,
+              sms: shippedNoticeGoes(r), // 지난 날짜의 출고는 기록만 — 문자 요청을 하지 않는다
+              error: null as { message?: string } | null,
+            };
           } catch (e) {
             return {
               o,
               decision,
               shipISO: r.shipISO,
+              sms: false,
               error: { message: e instanceof Error ? e.message : "처리 실패" },
             };
           }
@@ -948,8 +968,10 @@ export function DispatchPanel({
       );
       // 업데이트 성공 + 새로 '배송중'으로 전환된 건에만 발송 문자를 보낸다.
       //   (조용한 실패 시 오발송 방지 / 이미 배송중인 건 중복 발송 방지)
-      for (const { o, decision, shipISO, error } of results) {
-        if (!error && decision.notifyShipped) void notify({ kind: "shipped", orderId: o.id, shipDate: shipISO });
+      for (const { o, decision, shipISO, error, sms } of results) {
+        if (!error && decision.notifyShipped && sms) {
+          void notify({ kind: "shipped", orderId: o.id, shipDate: shipISO });
+        }
       }
       setSelected(new Set());
       const failed = results.filter((r) => r.error);
@@ -980,7 +1002,7 @@ export function DispatchPanel({
         : 0;
     const notifyNote =
       status === "배송완료"
-        ? `\n배송 완료 안내 문자: ${notifyCount}건 (출고 ${NOTICE_MAX_DAYS}일 이내 건만, 나머지 ${targets.length - notifyCount}건은 문자 없이 기록만)`
+        ? `\n배송 완료 안내 문자: ${notifyCount}건 (최근 발송분만 — 나머지 ${targets.length - notifyCount}건은 문자 없이 기록만)`
         : "";
     if (!window.confirm(`선택 ${targets.length}건을 '${status}'(으)로 변경할까요?${notifyNote}`)) {
       return;
@@ -1122,14 +1144,14 @@ export function DispatchPanel({
       </div>
 
       {/* 지난 날짜 명단 안내 — 여기서 누르는 출고는 '기록 정리'다. 문자도, 확정된 회차도 바뀌지 않는다. */}
-      {useDateFilter && !isRoundNoticeFresh("shipped", date, todayISO()) && (
+      {sheetIsPast && (
         <div
           role="note"
           className="mt-2 rounded-2xl border border-gold/50 bg-gold/10 px-4 py-2.5 text-[13px] leading-relaxed text-ink no-print"
         >
           <span className="font-semibold">지난 날짜({date}) 명단입니다.</span> 여기서 출고를 눌러도
-          정기배송 손님께 발송 문자는 가지 않고 기록만 남습니다. 회차를 확정한 구독은 지난 날짜
-          기록을 채워도 회차가 달라지지 않습니다 — 끝난 구독이 명단에 보이면 ‘회원·구독’ 탭의
+          손님께 발송 문자는 가지 않고 기록만 남습니다. 회차를 확정한 구독은 지난 날짜 기록을
+          채워도 회차가 달라지지 않습니다 — 끝난 구독이 명단에 보이면 ‘회원·구독’ 탭의
           ‘회차 확정’에서 바로잡아 주세요.
         </div>
       )}
