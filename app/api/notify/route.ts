@@ -12,7 +12,12 @@ import {
   type DispatchSlotInfo,
 } from "@/lib/dispatch-schedule";
 import { firstDeliveryRitualNote } from "@/lib/first-delivery";
-import { isNoticeFresh, NOTICE_MAX_DAYS } from "@/lib/notice-freshness";
+import {
+  isNoticeFresh,
+  isRoundNoticeFresh,
+  NOTICE_MAX_DAYS,
+  ROUND_SHIPPED_MAX_DAYS,
+} from "@/lib/notice-freshness";
 import { buildPaymentConfirmedMessage } from "@/lib/payment-confirmed-message";
 import { buildOrderReceivedMessage } from "@/lib/order-received-message";
 import { renewalNoticeTarget } from "@/lib/renewal-notify";
@@ -51,13 +56,16 @@ async function lastDispatchOf(
   orderId: string,
   shipDate?: string
 ): Promise<{ shipDate: string | null; shippedAt: string | null }> {
-  // 회차를 지정했으면 그 회차 행을, 아니면 가장 최근에 출고한 회차를 본다.
+  // 회차를 지정했으면 그 회차 행을, 아니면 '발송일이 가장 늦은' 출고 회차를 본다.
+  //   ★ 기록한 시각(shipped_at) 순으로 고르면 안 된다 — 지난 날짜의 빠진 기록을 뒤늦게 채우면
+  //     그 옛 회차가 '가장 최근에 기록한 회차'가 되어, 정작 이번 주 회차의 안내가 옛 회차로
+  //     판정된다(2026-12-02: 10월 회차를 채운 구독의 최신 기록이 10/13·10/19 가 됐다).
   const q = sb.from("shipment_log").select("ship_date, shipped_at").eq("order_id", orderId);
   const { data } = shipDate
     ? await q.eq("ship_date", shipDate).maybeSingle()
     : await q
         .not("shipped_at", "is", null)
-        .order("shipped_at", { ascending: false })
+        .order("ship_date", { ascending: false })
         .limit(1)
         .maybeSingle();
   return {
@@ -314,6 +322,23 @@ async function handleOrder(
         reason: "stale_skipped",
         dispatchedAt,
         maxDays: NOTICE_MAX_DAYS,
+      });
+    }
+    // ── 지난 날짜 기록(백필) 차단 — 정기 회차만 ──
+    //   위 판정은 '출고를 기록한 시각'을 보는데, 지난 날짜 시트에서 빠진 기록을 채우면 그 시각이
+    //   '지금'이라 전부 통과한다(2026-12-02: 10월·11/25 회차 11건에 발송 문자가 나갔다).
+    //   정기 회차는 그 회차의 발송일도 함께 본다. 단품은 이월 발송이 실제로 있어 대상이 아니다.
+    const roundDate = lastDispatch.shipDate ?? shipDate ?? null;
+    if (
+      !resend &&
+      o.order_type === "구독" &&
+      !isRoundNoticeFresh(kind, roundDate, kstTodayISO())
+    ) {
+      return NextResponse.json({
+        ok: true,
+        reason: "backfill_skipped",
+        roundDate,
+        maxDays: kind === "shipped" ? ROUND_SHIPPED_MAX_DAYS : NOTICE_MAX_DAYS,
       });
     }
   }

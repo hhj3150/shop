@@ -36,7 +36,12 @@ import {
 import { buildTotalsRow } from "@/lib/dispatch-csv";
 import { downloadXlsx } from "@/lib/xlsx-export";
 import { decideShipOut } from "@/lib/dispatch-shipout";
-import { isNoticeFresh, NOTICE_MAX_DAYS } from "@/lib/notice-freshness";
+import {
+  isNoticeFresh,
+  isRoundNoticeFresh,
+  NOTICE_MAX_DAYS,
+  ROUND_SHIPPED_MAX_DAYS,
+} from "@/lib/notice-freshness";
 import { overdueDays } from "@/lib/dispatch-overdue";
 import {
   BUCKET_ML,
@@ -582,6 +587,18 @@ export function DispatchPanel({
     return deliveredKeys.has(shipKey(r));
   }
 
+  // 이 행을 처리하면 손님께 문자가 실제로 나가는가 — 서버(/api/notify)와 같은 규칙의 미리보기.
+  //   정기 회차는 발송일이 며칠 지났으면 '지난 날짜 기록 정리'로 보고 문자 없이 기록만 남긴다
+  //   (2026-12-02: 지난 날짜 시트에서 빠진 기록을 채우다 발송 문자 11건이 나갔다).
+  //   최종 판정은 서버가 한다 — 여기 값은 확인창·안내문에만 쓴다.
+  function shippedNoticeGoes(r: DispatchRow): boolean {
+    return r.o.order_type !== "구독" || isRoundNoticeFresh("shipped", r.shipISO, todayISO());
+  }
+  function deliveredNoticeGoes(r: DispatchRow): boolean {
+    if (!isNoticeFresh(dispatchedAtOf(r), todayISO())) return false;
+    return r.o.order_type !== "구독" || isRoundNoticeFresh("delivered", r.shipISO, todayISO());
+  }
+
   // 출고·발송 → 그 발송일분 재고 차감(stock_ship_out, 주차당 1회·서버 보장) +
   //   송장·택배사·발송일 기록 + '배송중' 전환 + 발송 문자(새 전환 건만).
   //   재고 차감이 먼저라 주문 갱신이 실패해도 재시도 시 이중차감 없이 송장만 다시 반영된다.
@@ -846,7 +863,18 @@ export function DispatchPanel({
       return;
     }
     // 실수 방지: 일괄 발송은 고객에게 문자가 나가므로 건수를 확인받는다.
-    if (!window.confirm(`${targets.length}건을 '배송중'으로 처리하고 발송 문자를 보냅니다. 계속할까요?`)) {
+    //   지난 날짜의 정기 회차는 문자 없이 기록만 남는다 — 그 건수도 함께 알린다.
+    const smsCount = targets.filter((r) => shippedNoticeGoes(r)).length;
+    const silentCount = targets.length - smsCount;
+    const silentNote =
+      silentCount > 0
+        ? `\n(발송일이 ${ROUND_SHIPPED_MAX_DAYS}일 넘게 지난 정기 회차 ${silentCount}건은 문자 없이 기록만 남깁니다)`
+        : "";
+    if (
+      !window.confirm(
+        `${targets.length}건을 '배송중'으로 처리합니다.\n발송 문자: ${smsCount}건${silentNote}\n계속할까요?`
+      )
+    ) {
       return;
     }
     setBusy(true);
@@ -913,7 +941,7 @@ export function DispatchPanel({
     //   지난 회차 정리(백필)로 몇 주 전 배송에 완료 문자가 무더기로 나가던 사고를 막는다.
     const notifyCount =
       status === "배송완료"
-        ? rows.filter((r) => isNoticeFresh(dispatchedAtOf(r), todayISO())).length
+        ? rows.filter((r) => deliveredNoticeGoes(r)).length
         : 0;
     const notifyNote =
       status === "배송완료"
@@ -945,7 +973,7 @@ export function DispatchPanel({
               console.error(`배송완료 기록 실패 ${r.o.order_no}:`, e);
             }
             // 오래전 발송분의 일괄 정리는 문자 없이 상태만 기록한다(행 단위 도착확인이 있던 때와 같은 규칙).
-            if (isNoticeFresh(dispatchedAtOf(r), todayISO())) {
+            if (deliveredNoticeGoes(r)) {
               void notify({ kind: "delivered", orderId: r.o.id, shipDate: r.shipISO });
             }
           })
@@ -1057,6 +1085,19 @@ export function DispatchPanel({
           ))}
         </select>
       </div>
+
+      {/* 지난 날짜 명단 안내 — 여기서 누르는 출고는 '기록 정리'다. 문자도, 확정된 회차도 바뀌지 않는다. */}
+      {useDateFilter && !isRoundNoticeFresh("shipped", date, todayISO()) && (
+        <div
+          role="note"
+          className="mt-2 rounded-2xl border border-gold/50 bg-gold/10 px-4 py-2.5 text-[13px] leading-relaxed text-ink no-print"
+        >
+          <span className="font-semibold">지난 날짜({date}) 명단입니다.</span> 여기서 출고를 눌러도
+          정기배송 손님께 발송 문자는 가지 않고 기록만 남습니다. 회차를 확정한 구독은 지난 날짜
+          기록을 채워도 회차가 달라지지 않습니다 — 끝난 구독이 명단에 보이면 ‘회원·구독’ 탭의
+          ‘회차 확정’에서 바로잡아 주세요.
+        </div>
+      )}
 
       {/* 발송 진척도 — 선택 날짜 배송 대상의 출고완료/미발송 한눈 요약 */}
       {useDateFilter && dayProgress.total > 0 && (
