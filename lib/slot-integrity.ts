@@ -95,6 +95,25 @@ export function splitRoundsUsedUp<T extends { paid: number; shipped: number }>(
   };
 }
 
+// 슬롯별 '지금까지 나간 회차' — 점검 화면이 쓰는 숫자를 배송판·서버와 같게 맞춘다.
+//   회차를 확정한 구독은 '확정 회차 + 그 뒤 출고 기록'(confirmedBySlot), 확정 전 구독은 지금까지처럼
+//   출고 기록 개수(rawBySlot)다.
+//
+//   ★ 왜 필요한가(2026-12-02): 점검 화면만 옛 방식(출고 기록 개수)으로 세고 있었다. 회차를
+//     확정해 12/12회로 끝난 구독도 기록이 9건이면 '끝난 구독'에 안 잡히고 '누락 3회'로 떴다
+//     (끝난 73건 중 44건이 안 잡혔고, 29건이 누락으로 떴다). 화면이 "지난 회차를 출고 처리해
+//     기록을 맞추라"고 시켜서 관리자가 지난 날짜의 출고를 눌렀고, 그때마다 발송 문자가 나갔다.
+export function effectiveShippedBySlot(
+  rawBySlot: ReadonlyMap<number, number>,
+  confirmedBySlot: ReadonlyMap<number, number | null>
+): Map<number, number> {
+  const out = new Map<number, number>(rawBySlot);
+  for (const [slotId, n] of confirmedBySlot) {
+    if (n != null) out.set(slotId, n);
+  }
+  return out;
+}
+
 // 출고 기록 누락으로 볼 최소 차이. 1회는 '오늘·이번 주 분을 아직 출고 처리하지 않음'일 수
 //   있어 정상 운영에서도 흔하다. 2회 이상 벌어지면 기록이 실제를 못 따라가고 있는 것이다.
 export const SHIPMENT_GAP_THRESHOLD = 2;
@@ -113,11 +132,14 @@ export function shipmentGapSlots<
   shippedBySlot: ReadonlyMap<number, number>,
   todayISO: string,
   blocksBySlot?: ReadonlyMap<number, RawBlock[]>,
-  threshold: number = SHIPMENT_GAP_THRESHOLD
+  threshold: number = SHIPMENT_GAP_THRESHOLD,
+  // 회차를 확정한 구독 — 이 점검에서 뺀다. 확정값이 '지금까지 나간 회차'의 진실이고
+  //   달력(예상 회차)은 더 이상 기준이 아니다. 기록 개수가 달력보다 적다는 건 경고가 아니다.
+  confirmedSlotIds?: ReadonlySet<number>
 ): { slot: S; expected: number; shipped: number; gap: number }[] {
   const now = new Date(`${todayISO}T00:00:00`);
   return slots
-    .filter((s) => s.status === "활성" && s.started_at != null)
+    .filter((s) => s.status === "활성" && s.started_at != null && !confirmedSlotIds?.has(s.id))
     .map((s) => {
       const total = paidRoundsForSlot(s, orderById, blocksBySlot);
       const sch = computeSchedule(

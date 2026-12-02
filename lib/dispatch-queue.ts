@@ -236,7 +236,11 @@ function overPaidFor<O extends QueueOrderFields, S extends DispatchSlotInfo & { 
   const slotId =
     maps.slotIdByOrderDay?.get(`${order.id}|${day ?? ""}`) ?? maps.slotIdByOrder?.get(order.id);
   if (slotId == null || paidRounds <= 0) return { overPaidRounds: false, shippedRounds: 0 };
-  const shippedRounds = shippedBySlot.get(slotId) ?? 0;
+  // 회차를 확정한 구독은 '확정 회차 + 그 뒤 출고 기록'으로 센다(명단·서버와 같은 숫자).
+  //   출고 기록 개수로 세면, 확정일 이전 날짜의 기록을 뒤늦게 채운 구독이 결제 회차에
+  //   닿은 것처럼 보여 아직 받을 회차가 남았는데 '발송 금지'로 막힌다.
+  const confirmedTotal = maps.shippedBefore?.(slotId, "9999-12-31") ?? null;
+  const shippedRounds = confirmedTotal ?? shippedBySlot.get(slotId) ?? 0;
   const alreadyShippedThisRound = hasKey(maps.shippedKeys, `${order.id}|${shipISO}`);
   return {
     overPaidRounds: !alreadyShippedThisRound && shippedRounds >= paidRounds,
