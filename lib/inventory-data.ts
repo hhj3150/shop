@@ -117,6 +117,41 @@ export async function loadShippedKeys(): Promise<Map<string, string | null>> {
   }
 }
 
+// 시스템이 메운 출고 기록의 키 집합 — 출고 버튼이 눌리지 않아 예약 함수가 문자 없이 기록한 회차.
+//   배송판이 '자동 기록' 표시와 취소 버튼을 붙이는 데 쓴다. 키 형식: `${order_id}|${ship_date}`.
+export async function loadAutoRecordedKeys(): Promise<Set<string>> {
+  try {
+    const sb = getSupabase();
+    const data = await fetchAllPages<{ order_id: string; ship_date: string }>((from, to, withCount) =>
+      sb
+        .from("shipment_log")
+        .select("order_id, ship_date", withCount ? { count: "exact" } : undefined)
+        .not("auto_recorded_at", "is", null)
+        .order("ship_date", { ascending: true })
+        .order("order_id", { ascending: true })
+        .range(from, to)
+    );
+    return new Set(data.map((r) => `${r.order_id}|${r.ship_date}`));
+  } catch (error) {
+    console.error("자동 출고 기록 조회 실패:", error);
+    throw new Error("자동 출고 기록을 불러오지 못했습니다.");
+  }
+}
+
+// 자동 출고 기록 취소 — 실제로는 보내지 않은 회차였을 때. 그 회차는 다시 '미출고'가 되고,
+//   시스템은 같은 회차를 다시 자동 기록하지 않는다. 사람이 누른 출고는 서버가 거부한다.
+export async function undoAutoShipment(orderId: string, shipDate: string): Promise<void> {
+  const sb = getSupabase();
+  const { error } = await sb.rpc("admin_undo_auto_shipment", {
+    p_order_id: orderId,
+    p_ship_date: shipDate,
+  });
+  if (error) {
+    console.error("자동 출고 기록 취소 실패:", error);
+    throw new Error(error.message || "자동 출고 기록을 취소하지 못했습니다.");
+  }
+}
+
 // 이미 배송완료(도착확인)된 (order_id, ship_date) 키 집합 — DispatchPanel 도착확인 표시용.
 //   delivered_at 이 채워진 회차만. 키 형식: `${order_id}|${ship_date}`.
 export async function loadDeliveredKeys(): Promise<Set<string>> {

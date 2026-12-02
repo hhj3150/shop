@@ -66,7 +66,7 @@ import { InventoryPanel } from "@/components/InventoryPanel";
 import { DispatchPanel } from "@/components/DispatchPanel";
 import { PickupPanel } from "@/components/PickupPanel";
 import { DeliveryStatsPanel } from "@/components/DeliveryStatsPanel";
-import { loadShippedKeys, loadDeliveredKeys } from "@/lib/inventory-data";
+import { loadShippedKeys, loadDeliveredKeys, loadAutoRecordedKeys } from "@/lib/inventory-data";
 import { loadReschedules } from "@/lib/shipment-reschedule-data";
 import { formatShortDate, type ShipmentReschedule } from "@/lib/shipment-reschedule";
 import { ReturnsPanel } from "@/components/ReturnsPanel";
@@ -261,6 +261,8 @@ export default function AdminPage() {
   // 출고된 회차 → 실제 출고 시각. 배송판이 '지난 배송' 문자 차단 판정에 쓴다.
   const [shippedKeys, setShippedKeys] = useState<Map<string, string | null>>(new Map());
   const [deliveredKeys, setDeliveredKeys] = useState<Set<string>>(new Set());
+  // 시스템이 메운 출고 기록(출고 버튼이 눌리지 않은 회차) — 배송판이 표시·취소 버튼을 붙인다.
+  const [autoRecordedKeys, setAutoRecordedKeys] = useState<Set<string>>(new Set());
   // 배송일 변경(회차 1회 이동) 기록 — 배송 시트·기간별 명단·생산 수요가 같은 입력을 본다.
   const [reschedules, setReschedules] = useState<ShipmentReschedule[]>([]);
   const [loading, setLoading] = useState(true);
@@ -368,7 +370,7 @@ export default function AdminPage() {
   const load = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
     const sb = getSupabase();
-    const [o, i, s, p, shipped, delivered, r, moved] = await Promise.all([
+    const [o, i, s, p, shipped, delivered, r, moved, autoRecorded] = await Promise.all([
       // ★ .range() 페이지네이션은 '전순서(total order)'가 있어야 안전하다. 정렬 기준이
       //   없거나 동순위가 있으면 페이지 경계에서 행이 누락·중복되어, 1000행을 넘는 순간
       //   배송 명단에서 몇 건씩 빠진다. 모든 쿼리에 고유키(id) 정렬을 붙여 안정화한다.
@@ -398,7 +400,10 @@ export default function AdminPage() {
       loadReturns().catch(() => [] as OrderReturn[]),
       // 표가 아직 없거나 실패해도 명단은 떠야 한다 — 빈 배열 폴백.
       loadReschedules().catch(() => [] as ShipmentReschedule[]),
+      // 표시용 — 실패해도 배송판은 떠야 한다(그때는 '자동 기록' 표시만 빠진다).
+      loadAutoRecordedKeys().catch(() => new Set<string>()),
     ]);
+    setAutoRecordedKeys(autoRecorded);
     setOrders(o);
     setItems(i);
     setSlots(s);
@@ -1621,6 +1626,7 @@ export default function AdminPage() {
           slots={slots}
           shippedKeys={shippedKeys}
           deliveredKeys={deliveredKeys}
+          autoRecordedKeys={autoRecordedKeys}
           blocksBySlot={blocksBySlot}
           slotIdByOrder={slotIdByOrder}
           slotById={slotById}
