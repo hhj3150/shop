@@ -12,7 +12,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 `supabase/*.sql` 은 **적용 이력**이지 현재 정의가 아니다. 한 함수가 여러 마이그레이션에서
 `create or replace` 되므로, `grep` 으로 먼저 걸린 정의가 지금 돌아가는 정의라는 보장이 없다
-(현재 함수 37종이 여러 파일에 중복 정의돼 있다).
+(현재 함수 46종이 여러 파일에 중복 정의돼 있다).
 
 DB 함수의 동작을 판단하거나 "버그가 있다"고 결론짓기 전에 **반드시 운영 DB 에서 직접 읽는다.**
 
