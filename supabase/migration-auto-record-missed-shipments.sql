@@ -1,3 +1,7 @@
+-- ※ 이 파일의 auto_record_shipments · admin_undo_auto_shipment 본문은 같은 날
+--   migration-auto-record-same-day.sql 로 다시 정의됐다(지난 날짜를 다시 계산하지 않는다).
+--   여기서 지금도 유효한 것은 컬럼(auto_recorded_at)과 권한 선언뿐이다.
+--
 -- 출고 버튼이 눌리지 않은 정기 회차를 '문자 없이' 자동 기록한다 (2026-12-02)
 --
 -- ★ 무슨 일이 있었나

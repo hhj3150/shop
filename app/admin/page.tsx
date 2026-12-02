@@ -15,12 +15,13 @@ import {
   splitRoundsUsedUp,
   shipmentGapSlots,
   stalePendingRenewals,
+  effectiveShippedBySlot,
 } from "@/lib/slot-integrity";
 import { buildRosterMaps } from "@/lib/roster-maps";
 import { dispatchScheduleForSlot } from "@/lib/dispatch-schedule";
 import { countShippedRoundsBySlot } from "@/lib/dispatch-queue";
 import { startChangeLock } from "@/lib/slot-start-lock";
-import { shippedRoundsBeforeBySlot, type RoundBaseline } from "@/lib/round-baseline";
+import { shippedRoundsBeforeBySlot, shippedRoundsBySlot, type RoundBaseline } from "@/lib/round-baseline";
 import type { RawBlock } from "@/lib/subscription-timeline";
 import { computeCashReceiptAmounts } from "@/lib/cash-receipt-tax";
 import {
@@ -500,20 +501,29 @@ export default function AdminPage() {
     );
     // (3)~(5) 구독 슬롯 무결성 — 판정 규칙은 lib/slot-integrity 한 곳에만 둔다.
     //   결제 회차는 어디서나 '확정 블록 체인'의 합이다(손님 화면·서버 환불과 같은 기준).
-    const shippedBySlot = countShippedRoundsBySlot(shippedKeys, slotIdByOrder);
+    //   ★ 나간 회차는 배송판·서버와 같은 숫자로 센다 — 회차를 확정한 구독은 '확정 회차 + 그 뒤
+    //     출고 기록', 확정 전 구독만 출고 기록 개수. 이 화면만 기록 개수로 세던 탓에 끝난 구독이
+    //     '끝난 구독'에 안 잡히고 '누락'으로 떠, 지난 날짜의 출고를 누르게 만들었다(2026-12-02).
+    const shippedBySlot = effectiveShippedBySlot(
+      countShippedRoundsBySlot(shippedKeys, slotIdByOrder),
+      shippedRoundsBySlot(shippedKeys.keys(), slotIdByOrder, baselineBySlot)
+    );
     const cancelledButActive = cancelledButActiveSlots(slots, orderById);
     // 결제 회차를 다 쓴 활성 구독을 둘로 가른다: 약속한 만큼 보내고 끝난 구독(finishedSubs)은
     //   이상이 아니라 '연장 안내 대상'이고, 결제보다 더 나간 구독(roundsUsedUp)만 경고다.
     const { finished: finishedSubs, overShipped: roundsUsedUp } = splitRoundsUsedUp(
       roundsUsedUpSlots(slots, orderById, shippedBySlot, blocksBySlot)
     );
-    // (6) 출고 기록이 실제 발송을 못 따라가는 구독 → 과배송 방어선이 무력해진다.
+    // (6) 출고 기록이 달력보다 적은 '회차 확정 전' 구독 → 회차 확정이 필요한 구독이다.
+    //     회차를 확정한 구독은 빼낸다 — 확정값이 진실이고, 기록 개수가 적은 건 경고가 아니다.
     const shipmentGaps = shipmentGapSlots(
       slots,
       orderById,
       shippedBySlot,
       todayISO(),
-      blocksBySlot
+      blocksBySlot,
+      undefined,
+      new Set(baselineBySlot.keys())
     );
     // (5) 일시정지 이력이 있는 구독 → 회차 표기(발송 문자의 'N회 중 M번째')가 한 회차 밀린다.
     //     정지일수를 이미 나간 회차까지 미는 계산 결함. 발송 횟수 자체는 (4)의 방어선이 지킨다.
@@ -530,7 +540,7 @@ export default function AdminPage() {
       pausedHistory,
       staleRenewals,
     };
-  }, [orders, itemsByOrder, slots, orderById, shippedKeys, slotIdByOrder, blocksBySlot]);
+  }, [orders, itemsByOrder, slots, orderById, shippedKeys, slotIdByOrder, blocksBySlot, baselineBySlot]);
   const nameByUser = useMemo(
     () => new Map(profiles.map((p) => [p.id, p.name])),
     [profiles]
@@ -1817,11 +1827,11 @@ export default function AdminPage() {
           {anomalies.shipmentGaps.length > 0 && (
             <div className="mt-4">
               <p className="text-[14px] font-medium text-ink">
-                출고 기록이 실제 발송보다 적은 구독 ({anomalies.shipmentGaps.length}건)
+                회차 확정이 필요한 구독 ({anomalies.shipmentGaps.length}건)
                 <span className="ml-1.5 text-[12px] font-normal text-mute">
-                  — 과배송을 막는 &apos;발송금지&apos; 방어선과 손님 마이페이지의 &apos;배송 현황&apos;이 모두 이 기록을
-                  셉니다. 기록이 비어 있으면 이미 다 보낸 구독에도 시트가 계속 &apos;보내도 된다&apos;고 말합니다.
-                  배송 탭에서 지난 회차를 출고 처리해 기록을 맞춰 주세요.
+                  — 출고 기록이 달력보다 적은, 아직 회차를 확정하지 않은 구독입니다. &apos;회원·구독&apos; 탭의
+                  &apos;회차 확정&apos;에서 지금까지 나간 회차를 한 번 확정해 주세요. 지난 날짜의 출고 버튼은
+                  누르지 않습니다(확정하면 이 목록에서 빠집니다).
                 </span>
               </p>
               <ul className="mt-2 space-y-1">

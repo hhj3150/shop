@@ -297,6 +297,54 @@ describe("예고 대상 = 관리자 배송판 행", () => {
   });
 });
 
+// 과배송 방어선('발송 금지')도 명단과 같은 숫자로 센다 (2026-12-02).
+//   방어선만 출고 기록 '개수'로 세고 있었다. 확정일 이전 날짜의 기록을 뒤늦게 채우면 개수가
+//   결제 회차에 닿아, 아직 받을 회차가 남은 구독이 '발송 금지'로 막힌다.
+describe("과배송 방어선 — 확정한 구독은 확정 회차로 센다", () => {
+  const OLD_DATES = [
+    "2026-09-02", "2026-09-09", "2026-09-16", "2026-09-23",
+    "2026-09-30", "2026-10-07", "2026-10-14", "2026-10-21",
+  ];
+  function rowsFor(slots: ReminderSlot[]) {
+    const orders = [order("K", { block_weeks: 8 })];
+    const items = [wed("K")];
+    const maps = buildRosterMaps(orders, items, slots);
+    const keys = new Map<string, string | null>(OLD_DATES.map((d) => [`K|${d}`, null]));
+    const baselines = new Map<number, RoundBaseline>();
+    for (const s of slots) {
+      if (s.rounds_confirmed_count == null || !s.rounds_confirmed_at) continue;
+      baselines.set(s.id, { confirmedCount: s.rounds_confirmed_count, confirmedAt: s.rounds_confirmed_at });
+    }
+    return buildDispatchSlicesForDate({
+      dateISO: DEC2,
+      orders,
+      items,
+      itemsByOrder: maps.itemsByOrder,
+      maps: {
+        ...maps,
+        shippedKeys: keys,
+        shippedBefore: shippedRoundsBeforeBySlot(keys.keys(), maps.slotIdByOrder, baselines),
+      },
+    });
+  }
+
+  // 8회 구독, 11/24 에 4회 확정. 확정일 이전 날짜의 기록이 8건 채워져 있다.
+  it("확정일 이전 기록이 결제 회차만큼 쌓여도, 남은 회차는 막히지 않는다", () => {
+    const rows = rowsFor([slot(9, "K", { rounds_confirmed_count: 4, rounds_confirmed_at: CONFIRMED_AT })]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].round).toBe(5);
+    expect(rows[0].shippedRounds).toBe(4);
+    expect(rows[0].overPaidRounds).toBe(false);
+  });
+
+  it("회차를 확정하지 않은 구독은 지금처럼 기록 개수로 막는다", () => {
+    const rows = rowsFor([slot(9, "K")]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].shippedRounds).toBe(8);
+    expect(rows[0].overPaidRounds).toBe(true);
+  });
+});
+
 // 운영 DB 에 적용한 정의를 저장소에서 고정한다(다음 마이그레이션에서 조용히 빠지지 않게).
 describe("ship_reminder_dataset — 확정 회차 입력을 돌려준다", () => {
   const sql = readFileSync(

@@ -8,6 +8,7 @@ import {
   SHIPMENT_GAP_THRESHOLD,
   stalePendingRenewals,
   STALE_RENEWAL_DAYS,
+  effectiveShippedBySlot,
 } from "./slot-integrity";
 import type { RawBlock } from "./subscription-timeline";
 
@@ -174,6 +175,64 @@ describe("shipmentGapSlots — 출고 기록이 실제를 못 따라가는 구�
       ])
     );
     expect(got.map((x) => x.slot.id)).toEqual([2, 1]);
+  });
+
+  // 2026-12-02: 회차를 확정해 12/12회로 끝난 구독이 '누락 3회'로 떠 있었다(출고 기록 9건).
+  //   화면이 "지난 회차를 출고 처리해 기록을 맞추라"고 시켜 지난 날짜의 출고를 누르게 만들었다.
+  it("★회차를 확정한 구독은 기록 개수가 적어도 잡지 않는다 — 확정값이 진실이다", () => {
+    const flagged = shipmentGapSlots([slot({ id: 1 })], orders, new Map([[1, 0]]), TODAY, blocks);
+    expect(flagged).toHaveLength(1);
+    expect(
+      shipmentGapSlots([slot({ id: 1 })], orders, new Map([[1, 0]]), TODAY, blocks, undefined, new Set([1]))
+    ).toEqual([]);
+    // 확정하지 않은 다른 구독은 그대로 잡는다.
+    const mixed = shipmentGapSlots(
+      [slot({ id: 1 }), slot({ id: 2, order_id: "ord-1" })],
+      orders,
+      new Map(),
+      TODAY,
+      new Map([
+        [1, [block("ord-1", 12)]],
+        [2, [block("ord-1", 12)]],
+      ]),
+      undefined,
+      new Set([1])
+    );
+    expect(mixed.map((x) => x.slot.id)).toEqual([2]);
+  });
+});
+
+describe("effectiveShippedBySlot — 점검 화면도 배송판·서버와 같은 숫자로 센다", () => {
+  it("회차를 확정한 구독은 확정 회차(+그 뒤 기록), 확정 전 구독은 기록 개수", () => {
+    const raw = new Map([
+      [1, 9], // 확정 12 — 기록은 9건뿐
+      [2, 5], // 미확정
+    ]);
+    const confirmed = new Map<number, number | null>([[1, 12]]);
+    const got = effectiveShippedBySlot(raw, confirmed);
+    expect(got.get(1)).toBe(12);
+    expect(got.get(2)).toBe(5);
+  });
+
+  it("기록이 한 건도 없는 확정 구독도 확정 회차로 센다", () => {
+    expect(effectiveShippedBySlot(new Map(), new Map([[7, 12]])).get(7)).toBe(12);
+  });
+
+  it("확정값을 모르는(null) 구독은 기록 개수를 그대로 쓴다", () => {
+    expect(effectiveShippedBySlot(new Map([[3, 4]]), new Map([[3, null]])).get(3)).toBe(4);
+  });
+
+  // 실사고 그대로: 조성용 님 — 결제 12, 확정 12, 출고 기록 9건.
+  it("★끝난 구독이 '끝난 구독'으로 잡힌다(기록 개수로는 안 잡혔다)", () => {
+    const orders = byId([order({ id: "ord-39", block_weeks: 12 })]);
+    const blocks = new Map([[39, [block("ord-39", 12)]]]);
+    const s = [slot({ id: 39, order_id: "ord-39" })];
+    const byRaw = splitRoundsUsedUp(roundsUsedUpSlots(s, orders, new Map([[39, 9]]), blocks));
+    expect(byRaw.finished).toHaveLength(0); // 옛 화면: 끝났는데 목록에 없다
+    const shipped = effectiveShippedBySlot(new Map([[39, 9]]), new Map([[39, 12]]));
+    const byConfirmed = splitRoundsUsedUp(roundsUsedUpSlots(s, orders, shipped, blocks));
+    expect(byConfirmed.finished.map((x) => x.slot.id)).toEqual([39]);
+    expect(byConfirmed.overShipped).toHaveLength(0);
   });
 });
 

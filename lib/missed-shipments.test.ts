@@ -3,16 +3,14 @@
 //   실사고: 11/25(수)·12/1(화) 이틀은 상자는 다 나갔는데 출고 버튼이 한 번도 눌리지 않았다.
 //   그날이 마지막 회차였던 손님(조성용·이태훈·홍성현 님)이 다음 주 명단에 다시 떴다.
 //   여기서는 ① 그 재등장을 재현하고 ② 미기록 회차를 정확히 집어내며 ③ 건드리면 안 되는 것
-//   (단품·끝난 구독·정지·사람이 확정한 날짜·오늘과 앞날·배송 중단일)을 건드리지 않음을 고정한다.
+//   (단품·끝난 구독·정지·미확정 구독·사람이 확정한 날짜·지난 날짜·배송 중단일)을 건드리지 않음을 고정한다.
+//
+//   ★ 첫 설계(다음 날 밤에 지난 며칠을 다시 계산)는 독립 검토에서 막혔다 — 건너뛴 회차와
+//     입금 전 날짜의 연장분 첫 회차를 '받은 것'으로 적는다. 지금은 그날 밤, 그날 것만 기록한다.
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  AUTO_RECORD_LOOKBACK_DAYS,
-  AUTO_RECORD_START_ISO,
-  autoRecordDates,
-  buildMissedShipments,
-} from "./missed-shipments";
+import { AUTO_RECORD_START_ISO, autoRecordDate, buildMissedShipments } from "./missed-shipments";
 import {
   buildDatasetRoster,
   type ReminderItem,
@@ -198,9 +196,11 @@ describe("buildMissedShipments — 무엇을 집고 무엇을 두는가", () => 
     ).toEqual(["C"]);
   });
 
-  it("아직 회차를 확정하지 않은(달력으로 세는) 구독도 그날 명단에 있으면 기록한다", () => {
+  it("회차를 확정하지 않은(달력으로 세는) 구독은 기록하지 않는다 — 기록이 회차에 쓰이지 않는다", () => {
     const orders = [order("U", { block_weeks: 8 })];
-    expect(missedIds({ orders, slots: [slot(1, "U")] })).toEqual(["U"]);
+    // 그날 명단에는 있다(달력으로 4회차).
+    expect(rosterIds({ dateISO: NOV25, orders, slots: [slot(1, "U")] })).toEqual(["U"]);
+    expect(missedIds({ orders, slots: [slot(1, "U")] })).toEqual([]);
   });
 
   it("연장 구독 — 그 회차가 속한 기간의 주문으로 기록한다(배송판이 누르는 것과 같은 키)", () => {
@@ -235,45 +235,66 @@ describe("buildMissedShipments — 무엇을 집고 무엇을 두는가", () => 
   });
 });
 
-describe("autoRecordDates — 어느 날짜를 훑는가", () => {
-  it("어제 이전의 최근 며칠을 오름차순으로", () => {
-    expect(autoRecordDates("2026-12-10")).toEqual(["2026-12-07", "2026-12-08", "2026-12-09"]);
-    expect(AUTO_RECORD_LOOKBACK_DAYS).toBe(3);
+describe("autoRecordDate — 오늘 것만 돌린다", () => {
+  it("오늘 날짜를 그대로 돌려준다", () => {
+    expect(autoRecordDate("2026-12-10")).toBe("2026-12-10");
+    expect(autoRecordDate("2027-01-01")).toBe("2027-01-01");
   });
 
-  it("오늘과 앞날은 절대 넣지 않는다 — 사람이 누를 차례다", () => {
+  // ★ 지난 날짜를 돌려주면 '과거를 지금 상태로 다시 계산'하는 결함이 되살아난다.
+  it("지난 날짜도 앞날도 돌려주지 않는다 — 돌려주는 값은 오늘이거나 null 뿐이다", () => {
     for (const today of ["2026-12-03", "2026-12-10", "2027-01-04"]) {
-      for (const d of autoRecordDates(today)) expect(d < today).toBe(true);
+      const d = autoRecordDate(today);
+      expect(d === null || d === today).toBe(true);
     }
   });
 
-  it("기능이 생기기 전 날짜는 넣지 않는다 — 과거 정리는 사람이 회차 확정으로 한다", () => {
-    expect(AUTO_RECORD_START_ISO).toBe("2026-12-02");
-    expect(autoRecordDates("2026-12-02")).toEqual([]);
-    expect(autoRecordDates("2026-12-03")).toEqual(["2026-12-02"]);
-    expect(autoRecordDates("2026-12-04")).toEqual(["2026-12-02", "2026-12-03"]);
+  it("기능이 처음 도는 날 전에는 돌리지 않는다", () => {
+    expect(AUTO_RECORD_START_ISO).toBe("2026-12-03");
+    expect(autoRecordDate("2026-12-02")).toBeNull();
+    expect(autoRecordDate("2026-12-03")).toBe("2026-12-03");
   });
 
-  it("배송 중단일은 건너뛴다 — 그날은 실제로 안 나갔다", () => {
+  it("배송 중단일에는 돌리지 않는다 — 그날은 실제로 안 나갔다", () => {
     const suspended = (iso: string) => iso === "2026-12-08";
-    expect(autoRecordDates("2026-12-10", suspended)).toEqual(["2026-12-07", "2026-12-09"]);
+    expect(autoRecordDate("2026-12-08", suspended)).toBeNull();
+    expect(autoRecordDate("2026-12-09", suspended)).toBe("2026-12-09");
   });
 
-  it("달·해가 바뀌어도 날짜가 맞다", () => {
-    expect(autoRecordDates("2027-01-02")).toEqual(["2026-12-30", "2026-12-31", "2027-01-01"]);
+  it("timestamptz 가 와도 날짜만 본다", () => {
+    expect(autoRecordDate("2026-12-10T13:00:00Z")).toBe("2026-12-10");
   });
 });
 
 // 운영 DB 에 적용한 정의를 저장소에서 고정한다.
-describe("migration-auto-record-missed-shipments.sql", () => {
-  const sql = readFileSync(
-    join(__dirname, "..", "supabase/migration-auto-record-missed-shipments.sql"),
-    "utf8"
-  );
-  const runnable = sql
+//   컬럼·권한은 migration-auto-record-missed-shipments.sql, 지금 도는 함수 본문은
+//   migration-auto-record-same-day.sql 에 있다(같은 함수를 다시 정의했다).
+function runnableSql(file: string): string {
+  return readFileSync(join(__dirname, "..", "supabase", file), "utf8")
     .split("\n")
     .filter((line) => !line.trimStart().startsWith("--"))
     .join("\n");
+}
+
+describe("migration-auto-record-missed-shipments.sql — 컬럼과 권한", () => {
+  const runnable = runnableSql("migration-auto-record-missed-shipments.sql");
+
+  it("사람이 누른 기록과 시스템이 메운 기록을 구분하는 컬럼을 둔다", () => {
+    expect(runnable).toMatch(/add column if not exists auto_recorded_at timestamptz/);
+  });
+
+  it("자동 기록 함수는 공개 권한이 없고, 취소 함수는 비로그인에게 막혀 있다", () => {
+    expect(runnable).toMatch(
+      /revoke all on function public\.auto_record_shipments\(text, date, uuid\[\]\) from public/
+    );
+    expect(runnable).toMatch(
+      /revoke execute on function public\.admin_undo_auto_shipment\(uuid, date\) from anon/
+    );
+  });
+});
+
+describe("migration-auto-record-same-day.sql — 지금 도는 함수", () => {
+  const runnable = runnableSql("migration-auto-record-same-day.sql");
   const recStart = runnable.indexOf("create or replace function public.auto_record_shipments(");
   const undoStart = runnable.indexOf("create or replace function public.admin_undo_auto_shipment(");
   const rec = runnable.slice(recStart, undoStart);
@@ -282,20 +303,39 @@ describe("migration-auto-record-missed-shipments.sql", () => {
   it("자동 기록은 시크릿으로 보호된다", () => {
     expect(rec).toMatch(/p_secret <> v_expected/);
     expect(rec).toMatch(/raise exception 'forbidden'/);
-    expect(runnable).toMatch(
-      /revoke all on function public\.auto_record_shipments\(text, date, uuid\[\]\) from public/
-    );
   });
 
-  it("오늘·앞날과 7일보다 오래된 날짜는 거부한다", () => {
-    expect(rec).toMatch(/p_ship_date >= v_today/);
-    expect(rec).toMatch(/p_ship_date < v_today - 7/);
-    expect(rec).toMatch(/public\.kst_today\(\)/);
+  // ★ 지난 날짜를 받으면 '과거를 지금 상태로 다시 계산'하는 결함이 되살아난다.
+  it("오늘 날짜만 받는다 — 지난 날짜도 앞날도 거절한다", () => {
+    expect(rec).toMatch(/if p_ship_date <> v_today then/);
+    expect(rec).toMatch(/v_today\s+date := public\.kst_today\(\)/);
+    expect(rec).not.toMatch(/v_today - \d/);
+  });
+
+  it("그날 출고가 끝난 뒤(20시 KST 이후)에만 돈다", () => {
+    expect(rec).toMatch(/if v_hour < 20 then/);
+    expect(rec).toMatch(/now\(\) at time zone 'Asia\/Seoul'/);
   });
 
   it("정기 주문(확정 상태)만 기록한다", () => {
     expect(rec).toMatch(/o\.order_type = '구독'/);
     expect(rec).toMatch(/o\.status in \('입금확인','배송준비','배송중','배송완료'\)/);
+  });
+
+  // 건너뛰기·정지 중인 구독, 확정 전 구독, 그날 확정한 구독은 서버에서도 막는다.
+  it("회차를 그 날짜 전에 확정한 · 활성 · 정지 아님인 구독만 기록한다", () => {
+    expect(rec).toMatch(/s\.status = '활성'/);
+    expect(rec).toMatch(/and not coalesce\(s\.paused, false\)/);
+    expect(rec).toMatch(/s\.rounds_confirmed_at is not null/);
+    expect(rec).toMatch(/s\.rounds_confirmed_at < p_ship_date/);
+  });
+
+  // 그날 입금된 연장분은 그날 출고에 실리지 못했을 수 있다 — 모르면 기록하지 않는다.
+  it("연장주문의 첫 회차는 입금 확인이 그 날짜 전일 때만 기록한다", () => {
+    expect(rec).toMatch(/v_order\.renews_slot_id is not null/);
+    expect(rec).toMatch(/sl\.order_id = v_order\.id and sl\.ship_date < p_ship_date/);
+    expect(rec).toMatch(/v_order\.paid_at is null/);
+    expect(rec).toMatch(/\(v_order\.paid_at at time zone 'Asia\/Seoul'\)::date >= p_ship_date/);
   });
 
   it("같은 (주문, 발송일)은 한 번만 — 사람이 먼저 눌렀으면 아무것도 하지 않는다", () => {
@@ -332,9 +372,16 @@ describe("migration-auto-record-missed-shipments.sql", () => {
     expect(undo.slice(0, undo.indexOf("select * into v_row"))).toMatch(/if not public\.is_admin\(\)/);
     expect(undo).toMatch(/if v_row\.auto_recorded_at is null then/);
     expect(undo).toMatch(/v_row\.tracking_no is not null or v_row\.delivered_at is not null/);
-    expect(runnable).toMatch(
-      /revoke execute on function public\.admin_undo_auto_shipment\(uuid, date\) from anon/
-    );
+  });
+
+  // 그 날짜 이후로 다시 확정했으면 기록을 지워도 회차가 줄지 않는다 — '줄었다'고 믿게 두지 않는다.
+  it("그 날짜 이후로 회차를 다시 확정한 구독의 취소는 거절한다", () => {
+    expect(undo).toMatch(/s\.rounds_confirmed_at >= p_ship_date/);
+    expect(undo).toMatch(/회차를 다시 확정했습니다/);
+  });
+
+  it("권한을 다시 주지 않는다 — 실행 권한은 검토 뒤 따로 준다", () => {
+    expect(/\bgrant\b/i.test(runnable)).toBe(false);
   });
 
   it("조건을 무력화하는 상수가 섞여 있지 않다", () => {
@@ -344,7 +391,7 @@ describe("migration-auto-record-missed-shipments.sql", () => {
   });
 });
 
-describe("예약 함수(auto-ship-record) — 문자를 보내지 않는다", () => {
+describe("예약 함수(auto-ship-record) — 오늘 것만, 문자 없이", () => {
   const fn = readFileSync(join(__dirname, "..", "netlify/functions/auto-ship-record.mts"), "utf8");
   const code = fn
     .split("\n")
@@ -360,12 +407,12 @@ describe("예약 함수(auto-ship-record) — 문자를 보내지 않는다", ()
     expect(code).toMatch(/ds\.shipments === undefined/);
   });
 
-  it("날짜를 오름차순으로 돌고, 한 날짜가 실패하면 뒤 날짜로 넘어가지 않는다", () => {
-    expect(code).toMatch(/for \(const shipDate of autoRecordDates\(todayKST\(\)\)\)/);
-    expect(code).toMatch(/if \(recErr\) \{[\s\S]*?return new Response\("error", \{ status: 500 \}\);/);
+  it("오늘 날짜 하나만 처리한다 — 날짜를 돌며 지난 날을 훑지 않는다", () => {
+    expect(code).toMatch(/const shipDate = autoRecordDate\(todayKST\(\)\)/);
+    expect(/for \(const \w+ of /.test(code)).toBe(false);
   });
 
-  it("발송일 다음 날 밤(23:30 KST)에 돈다", () => {
-    expect(code).toMatch(/schedule: "30 14 \* \* \*"/);
+  it("그날 밤 22:00 KST 에 돈다 — 건너뛰기 자동 재개(00:15)와 다음 날 09:00 안내보다 앞", () => {
+    expect(code).toMatch(/schedule: "0 13 \* \* \*"/);
   });
 });
