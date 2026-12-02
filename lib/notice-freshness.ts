@@ -44,3 +44,31 @@ export function isNoticeFresh(
   if (days < 0) return true; // 미래(선처리) — 안내 유지
   return days <= maxDays;
 }
+
+// ── 정기배송 '회차'의 지난 날짜 기록(백필) ───────────────────────────────────
+//
+//   배경(2026-12-02 실사고): 끝난 구독이 명단에 다시 떠서, 관리자가 지난 날짜 시트로 돌아가
+//   빠진 출고 기록을 채웠다. 누를 때마다 "상품이 발송되었습니다" 문자가 나갔다 —
+//   11/25분 7건(일주일 전), 10/6·10/13·10/19분 4건(6~8주 전), 2분 사이에 11건.
+//   위 규칙은 '출고를 기록한 시각'을 보는데, 백필은 그 시각이 '지금'이라 전부 통과했다.
+//
+//   규칙: 정기 회차는 '그 회차의 발송일'도 함께 본다.
+//     · 발송 안내 — 발송일이 ROUND_SHIPPED_MAX_DAYS 일보다 오래됐으면 기록만 남긴다.
+//       주 1회 배송이라 일주일 전 회차를 오늘 누르는 건 발송이 아니라 기록 정리다.
+//       3일이면 금요일분을 월요일에 누르는 늦은 입력까지는 문자가 나간다.
+//     · 배송완료 안내 — 발송일이 NOTICE_MAX_DAYS 일보다 오래됐으면 기록만 남긴다.
+//   단품은 대상이 아니다 — 예정일을 넘겨 뒤늦게 보내는 이월 발송이 실제로 있다(위 ★).
+export const ROUND_SHIPPED_MAX_DAYS = 3;
+
+export function isRoundNoticeFresh(
+  kind: "shipped" | "delivered",
+  roundDateISO: string | null | undefined,
+  todayISO: string
+): boolean {
+  if (!roundDateISO) return true; // 회차 발송일 미상 — 위 규칙만으로 판정한다
+  return isNoticeFresh(
+    roundDateISO.slice(0, 10),
+    todayISO,
+    kind === "shipped" ? ROUND_SHIPPED_MAX_DAYS : NOTICE_MAX_DAYS
+  );
+}
