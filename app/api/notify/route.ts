@@ -16,6 +16,7 @@ import {
   isNoticeFresh,
   isRoundNoticeFresh,
   NOTICE_MAX_DAYS,
+  ROUND_DELIVERED_MAX_DAYS,
   ROUND_SHIPPED_MAX_DAYS,
 } from "@/lib/notice-freshness";
 import { buildPaymentConfirmedMessage } from "@/lib/payment-confirmed-message";
@@ -328,6 +329,9 @@ async function handleOrder(
     //   위 판정은 '출고를 기록한 시각'을 보는데, 지난 날짜 시트에서 빠진 기록을 채우면 그 시각이
     //   '지금'이라 전부 통과한다(2026-12-02: 10월·11/25 회차 11건에 발송 문자가 나갔다).
     //   정기 회차는 그 회차의 발송일도 함께 본다. 단품은 이월 발송이 실제로 있어 대상이 아니다.
+    //   ★ 회장님 지시(2026-12-02): "지난 거 정리한다고 출고 버튼 누르면 문자 보내지 마라."
+    //     발송 안내는 발송일이 오늘(또는 앞날)인 회차에만 나간다 — 하루라도 지났으면 기록만.
+    //     배송완료 안내는 발송일 4일 이내(정상 운영의 도착 확인 범위)까지만 나간다.
     const roundDate = lastDispatch.shipDate ?? shipDate ?? null;
     if (
       !resend &&
@@ -338,7 +342,7 @@ async function handleOrder(
         ok: true,
         reason: "backfill_skipped",
         roundDate,
-        maxDays: kind === "shipped" ? ROUND_SHIPPED_MAX_DAYS : NOTICE_MAX_DAYS,
+        maxDays: kind === "shipped" ? ROUND_SHIPPED_MAX_DAYS : ROUND_DELIVERED_MAX_DAYS,
       });
     }
   }
