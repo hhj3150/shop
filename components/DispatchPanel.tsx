@@ -9,7 +9,12 @@ import { useMemo, useRef, useState } from "react";
 import { getSupabase } from "@/lib/supabase";
 import { PrintButton } from "@/components/PrintButton";
 import { SmsHistoryModal } from "@/components/SmsHistoryModal";
-import { stockShipOut, recordShipmentTracking, markShipmentDelivered } from "@/lib/inventory-data";
+import {
+  stockShipOut,
+  recordShipmentTracking,
+  markShipmentDelivered,
+  undoAutoShipment,
+} from "@/lib/inventory-data";
 import {
   checkRescheduleTarget,
   formatShortDate,
@@ -141,6 +146,7 @@ export function DispatchPanel({
   slots = [],
   shippedKeys = new Map(),
   deliveredKeys = new Set(),
+  autoRecordedKeys = new Set(),
   blocksBySlot,
   slotIdByOrder,
   slotById,
@@ -159,6 +165,8 @@ export function DispatchPanel({
   //   값(출고 시각)으로 '지난 배송' 안내 문자 차단을 판정한다.
   shippedKeys?: Map<string, string | null>;
   deliveredKeys?: Set<string>; // 이미 배송완료(도착확인)된 `${order_id}|${ship_date}` 키
+  // 시스템이 메운 출고 기록의 키 — 출고 버튼이 눌리지 않아 예약 함수가 문자 없이 기록한 회차.
+  autoRecordedKeys?: Set<string>;
   // 연장(다중 블록) 슬롯의 활성 블록 게이팅용 — 기간별 명단(buildRosterForDate)과 동일 SSOT.
   //   원주문+연장주문이 한 슬롯에 체인될 때, 발송일의 '활성 블록' 주문만 시트에 나오게 한다.
   blocksBySlot?: ReadonlyMap<number, RawBlock[]>;
@@ -641,6 +649,33 @@ export function DispatchPanel({
       await onReload();
     } catch (e) {
       setError(e instanceof Error ? e.message : "출고 처리 실패");
+    } finally {
+      setShippingId(null);
+    }
+  }
+
+  // 자동 출고 기록 취소 — 출고 버튼이 눌리지 않아 시스템이 메운 회차가 실제로는 안 나간 경우.
+  //   그 회차는 다시 '미출고'가 되고(회차 수도 하나 줄어든다), 시스템은 다시 메우지 않는다.
+  //   사람이 누른 출고·송장이 붙은 회차는 서버가 거부한다.
+  async function undoAuto(r: DispatchRow) {
+    const o = r.o;
+    if (
+      !window.confirm(
+        `${o.ship_name} 님의 ${r.shipISO} 자동 출고 기록을 취소할까요?\n` +
+          `실제로 보내지 않은 회차일 때만 취소하세요. 취소하면 이 회차는 '미출고'로 돌아가고 ` +
+          `받은 회차 수가 하나 줄어듭니다.`
+      )
+    ) {
+      return;
+    }
+    const k = shipKey(r);
+    setShippingId(k);
+    setError(null);
+    try {
+      await undoAutoShipment(o.id, r.shipISO);
+      await onReload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "자동 출고 기록 취소 실패");
     } finally {
       setShippingId(null);
     }
@@ -1565,6 +1600,25 @@ export function DispatchPanel({
                           <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[12px] font-semibold text-emerald-700">
                             출고됨
                           </span>
+                          {autoRecordedKeys.has(shipKey(r)) && !isDelivered(r) && (
+                            // 출고 버튼이 눌리지 않아 시스템이 문자 없이 메운 회차. 실제로 안 나갔으면 취소한다.
+                            <>
+                              <span
+                                title="출고 버튼이 눌리지 않아 시스템이 문자 없이 출고로 기록했습니다."
+                                className="rounded-full bg-amber-100 px-2.5 py-1 text-[12px] font-semibold text-amber-800"
+                              >
+                                자동 기록
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => undoAuto(r)}
+                                disabled={shippingId === shipKey(r)}
+                                className="rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-soft transition-colors enabled:hover:border-red-300 enabled:hover:text-red-700 disabled:opacity-40"
+                              >
+                                {shippingId === shipKey(r) ? "처리 중…" : "안 보냄(취소)"}
+                              </button>
+                            </>
+                          )}
                           {o.status !== "배송중" && o.status !== "배송완료" && trackingOf(r).trim() !== "" && (
                             // 출고는 됐으나 입금확인에 묶인 건 — 로젠 엑셀로 채워진 송장을 저장하며 배송중 전환·문자.
                             <button

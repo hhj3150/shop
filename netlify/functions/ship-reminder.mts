@@ -64,6 +64,11 @@ export default async function handler(): Promise<Response> {
   }
 
   const ds = (data ?? {}) as Partial<Dataset>;
+  // DB 함수가 옛 버전으로 되돌아가면 shipments 가 없다 — 그러면 확정 회차를 못 세고 달력으로
+  //   떨어져, 문자 받는 손님이 배송판과 조용히 갈린다. 로그에 남겨 알아챌 수 있게 한다.
+  if (ds.shipments === undefined) {
+    console.warn("[ship-reminder] dataset 에 shipments 가 없음 — 달력 판정으로 떨어짐(DB 함수 확인 필요)");
+  }
   const targets = buildReminderTargets({
     dateISO: shipDate,
     orders: ds.orders ?? [],

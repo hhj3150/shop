@@ -145,7 +145,7 @@ describe("예고 문자 — 확정 회차가 대상을 정한다", () => {
     expect(targetIds({ orders, slots: [slot(5, "O")] })).toEqual(["R"]); // 달력: 5회차 = 연장분
     const confirmed = [slot(5, "O", { rounds_confirmed_count: 3, rounds_confirmed_at: CONFIRMED_AT })];
     expect(targetIds({ orders, slots: confirmed })).toEqual(["O"]); // 기록: 4회차 = 원주문 마지막
-    // 연장주문으로 나간 기록도 같은 구독의 회차로 센다.
+    // 11/25 에 원주문으로 4회차가 나갔다 → 12/02 는 5회차 = 연장분.
     expect(
       targetIds({
         orders,
@@ -153,6 +153,52 @@ describe("예고 문자 — 확정 회차가 대상을 정한다", () => {
         shipments: [{ order_id: "O", ship_date: "2026-11-25" }],
       })
     ).toEqual(["R"]);
+  });
+
+  // 연장주문 id 로 남은 출고 기록도 같은 구독(슬롯)의 회차로 센다.
+  it("연장 구독 — 연장주문으로 나간 기록도 그 구독의 회차다", () => {
+    const orders = [
+      order("O"),
+      order("R", { renews_slot_id: 5, created_at: "2026-11-20T00:00:00Z" }),
+    ];
+    // 11/24 에 7회 확정(원주문 4 + 연장 3). 12/02 는 8회차(마지막) → 예고.
+    const slots = [slot(5, "O", { rounds_confirmed_count: 7, rounds_confirmed_at: CONFIRMED_AT })];
+    expect(targetIds({ orders, slots })).toEqual(["R"]);
+    // 11/25 에 연장주문으로 8회차가 나갔다 → 12/02 는 보낼 회차가 없다.
+    expect(
+      targetIds({ orders, slots, shipments: [{ order_id: "R", ship_date: "2026-11-25" }] })
+    ).toEqual([]);
+  });
+
+  // 한 주문이 요일별 슬롯을 둘 가지면 '주문 → 슬롯'은 마지막 슬롯이 이긴다. 관리자 화면은 슬롯을
+  //   id 순으로 읽으므로, dataset 이 어떤 순서로 주든 같은 슬롯에 기록이 붙어야 한다.
+  it("한 주문에 슬롯이 둘이어도 dataset 의 슬롯 순서에 결과가 좌우되지 않는다", () => {
+    const orders = [order("T")]; // 월·수 동시 구독, 4회씩
+    const items: ReminderItem[] = [
+      { ...wed("T"), delivery_day: "mon" as DeliveryDay },
+      wed("T"),
+    ];
+    const slots = [
+      slot(50, "T", {
+        delivery_day: "mon",
+        started_at: "2026-11-02",
+        rounds_confirmed_count: 4,
+        rounds_confirmed_at: CONFIRMED_AT,
+      }),
+      slot(51, "T", { rounds_confirmed_count: 3, rounds_confirmed_at: CONFIRMED_AT }),
+    ];
+    const shipments = [{ order_id: "T", ship_date: "2026-11-25" }]; // 수요일 4회차(마지막)
+    const run = (s: ReminderSlot[]) =>
+      buildReminderTargets({
+        dateISO: DEC2,
+        orders,
+        items,
+        slots: s,
+        remindedOrderIds: new Set(),
+        shipments,
+      }).map((t) => t.orderId);
+    expect(run(slots)).toEqual([]);
+    expect(run([...slots].reverse())).toEqual([]);
   });
 
   it("확정일이 예고 대상일과 같거나 뒤면 그 날짜의 진행도는 모른다 → 달력으로 판정한다", () => {

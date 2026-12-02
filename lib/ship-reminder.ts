@@ -80,35 +80,33 @@ function kstDate(ts: string): string {
   return new Date(new Date(ts).getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-// 특정 발송일(dateISO)에 배송될 건 중 아직 예고하지 않은 대상만 추린다.
-//   remindedOrderIds  = 그 발송일에 이미 예고 보낸 주문(중복 예고 방지).
-//   dispatchedOrderIds = 그 발송일분을 이미 출고(송장 기록)한 주문 — 예고 대상에서 뺀다.
-//     ★ 관리자는 발송일보다 며칠 앞서 송장을 등록하기도 한다(예: 8/31 발송분을 8/28 처리).
-//       그러면 손님은 이미 '상품이 발송되었습니다 + 송장번호' 문자를 받은 뒤인데, 전날 저녁에
-//       "내일 발송 예정입니다" 예고가 또 나간다(실제 사고 SY20260809-5830: 8/14 발송 → 8/17 예고).
-export function buildReminderTargets(input: {
+// 서버 dataset(ship_reminder_dataset)으로 '그 날짜의 배송 명단'을 만든다 — 관리자 배송판과
+//   같은 입력·같은 함수. 발송 예고와 미기록 출고 자동 기록(lib/missed-shipments)이 함께 쓴다.
+//
+//   ★ 명단은 관리자 배송판과 같아야 한다 (2026-11-24).
+//     배송판은 관리자가 확정한 회차(+ 그 뒤 출고 기록)로 '이번에 나갈 회차'를 세는데, 예고는
+//     달력으로만 셌다. 둘이 갈리면 손님이 받는 문자와 실제 상자가 어긋난다:
+//       · 12회를 다 받은 구독에 "내일 발송 예정" 문자가 나간다(시작일이 옮겨져 달력이 6회 남았다고 봄)
+//       · 연장 입금이 늦어 달력이 먼저 끝난 구독은 상자가 가는데 문자가 없다
+//     그래서 배송판과 같은 함수(shippedRoundsBeforeBySlot)에 같은 입력을 넣는다.
+//     확정 정보가 없으면(옛 dataset) shippedBefore 가 없어 달력으로 판정한다.
+//
+//   ★ 슬롯은 id 순으로 놓는다 — 관리자 화면이 그 순서로 읽는다(app/admin/page.tsx).
+//     한 주문이 요일별 슬롯을 둘 가지면 '주문 → 슬롯'은 마지막 것이 이긴다. dataset 은 순서를
+//     보장하지 않으므로, 여기서 맞추지 않으면 그런 주문의 출고 기록이 배송판과 다른 슬롯에 붙는다.
+export function buildDatasetRoster(input: {
   dateISO: string;
   orders: ReminderOrder[];
   items: ReminderItem[];
   slots: ReminderSlot[];
-  remindedOrderIds: ReadonlySet<string>;
-  dispatchedOrderIds?: ReadonlySet<string>;
-  // 배송일 변경(회차 1회 이동) — 예정일에는 예고를 보내지 않고 새 날짜 전날에 보낸다.
   reschedules?: readonly ShipmentReschedule[];
-  // 확정일 이후 출고 기록. 확정된 구독의 회차를 관리자 배송판과 똑같이 세기 위한 입력.
   shipments?: readonly ReminderShipment[];
-}): ReminderTarget[] {
-  const maps = buildRosterMaps(input.orders, input.items, input.slots);
+}) {
+  const slots = [...input.slots].sort((a, b) => a.id - b.id);
+  const maps = buildRosterMaps(input.orders, input.items, slots);
 
-  // ★ 예고 대상은 관리자 배송판과 같아야 한다 (2026-11-24).
-  //   배송판은 관리자가 확정한 회차(+ 그 뒤 출고 기록)로 '이번에 나갈 회차'를 세는데, 예고는
-  //   달력으로만 셌다. 둘이 갈리면 손님이 받는 문자와 실제 상자가 어긋난다:
-  //     · 12회를 다 받은 구독에 "내일 발송 예정" 문자가 나간다(시작일이 옮겨져 달력이 6회 남았다고 봄)
-  //     · 연장 입금이 늦어 달력이 먼저 끝난 구독은 상자가 가는데 문자가 없다
-  //   그래서 배송판과 같은 함수(shippedRoundsBeforeBySlot)에 같은 입력을 넣는다.
-  //   확정 정보가 없으면(옛 dataset) shippedBefore 가 없어 지금까지와 똑같이 달력으로 판정한다.
   const baselines = new Map<number, RoundBaseline>();
-  for (const s of input.slots) {
+  for (const s of slots) {
     if (s.rounds_confirmed_count == null || !s.rounds_confirmed_at) continue;
     baselines.set(s.id, {
       confirmedCount: s.rounds_confirmed_count,
@@ -138,6 +136,29 @@ export function buildReminderTargets(input: {
     shippedBefore,
     reschedules: input.reschedules,
   });
+  return { entries, maps };
+}
+
+// 특정 발송일(dateISO)에 배송될 건 중 아직 예고하지 않은 대상만 추린다.
+//   remindedOrderIds  = 그 발송일에 이미 예고 보낸 주문(중복 예고 방지).
+//   dispatchedOrderIds = 그 발송일분을 이미 출고(송장 기록)한 주문 — 예고 대상에서 뺀다.
+//     ★ 관리자는 발송일보다 며칠 앞서 송장을 등록하기도 한다(예: 8/31 발송분을 8/28 처리).
+//       그러면 손님은 이미 '상품이 발송되었습니다 + 송장번호' 문자를 받은 뒤인데, 전날 저녁에
+//       "내일 발송 예정입니다" 예고가 또 나간다(실제 사고 SY20260809-5830: 8/14 발송 → 8/17 예고).
+export function buildReminderTargets(input: {
+  dateISO: string;
+  orders: ReminderOrder[];
+  items: ReminderItem[];
+  slots: ReminderSlot[];
+  remindedOrderIds: ReadonlySet<string>;
+  dispatchedOrderIds?: ReadonlySet<string>;
+  // 배송일 변경(회차 1회 이동) — 예정일에는 예고를 보내지 않고 새 날짜 전날에 보낸다.
+  reschedules?: readonly ShipmentReschedule[];
+  // 확정일 이후 출고 기록. 확정된 구독의 회차를 관리자 배송판과 똑같이 세기 위한 입력.
+  shipments?: readonly ReminderShipment[];
+}): ReminderTarget[] {
+  // 예고 대상 = 관리자 배송판의 그날 명단(buildDatasetRoster — 확정 회차 + 그 뒤 출고 기록).
+  const { entries } = buildDatasetRoster(input);
 
   const eveISO = eveOf(input.dateISO);
   const out: ReminderTarget[] = [];
