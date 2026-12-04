@@ -333,8 +333,6 @@ export const PRODUCTS: Product[] = [
       { src: "/products/milk-180-bottle.webp", label: "정면", cut: true },
       { src: "/products/milk-180-side.webp", label: "옆면", cut: true },
       { src: "/products/milk-180-info.webp", label: "뒷면", cut: true },
-      { src: "/products/milk-180-label.webp", label: "표시사항" },
-      { src: "/products/milk-180-nutrition.webp", label: "영양정보" },
     ],
     accent: "#816536", // 라벨 4254C 를 글자로 쓸 수 있게 어둡게(카드 위 4.8:1). 원색 #c9a46b 은 2.2:1 이라 읽히지 않는다
   },
@@ -395,7 +393,6 @@ export const PRODUCTS: Product[] = [
       { src: "/products/milk-750-bottle.webp", label: "정면", cut: true },
       { src: "/products/milk-750-story.webp", label: "옆면", cut: true },
       { src: "/products/milk-750-info.webp", label: "뒷면", cut: true },
-      { src: "/products/milk-750-label.webp", label: "표시사항·영양정보" },
     ],
     accent: "#6b532c", // 라벨 4254C 의 더 어두운 변주(750mL)
   },
@@ -458,8 +455,6 @@ export const PRODUCTS: Product[] = [
       { src: "/products/yogurt-180-bottle.webp", label: "정면", cut: true },
       { src: "/products/yogurt-180-side.webp", label: "옆면", cut: true },
       { src: "/products/yogurt-180-info.webp", label: "뒷면", cut: true },
-      { src: "/products/yogurt-180-label.webp", label: "표시사항" },
-      { src: "/products/yogurt-180-nutrition.webp", label: "영양정보" },
     ],
     sticker: { title: "드링킹 타입", sub: "유산균 7.2억 CFU/g" },
     accent: "#00694e", // 라벨 3425C — 병 라벨의 요거트 제품명과 같은 초록
@@ -523,7 +518,6 @@ export const PRODUCTS: Product[] = [
       { src: "/products/yogurt-500-bottle.webp", label: "정면", cut: true },
       { src: "/products/yogurt-500-story.webp", label: "옆면", cut: true },
       { src: "/products/yogurt-500-info.webp", label: "뒷면", cut: true },
-      { src: "/products/yogurt-500-label.webp", label: "표시사항·영양정보" },
     ],
     sticker: { title: "드링킹 타입", sub: "유산균 7.2억 CFU/g" },
     accent: "#005a42", // 라벨 3425C 의 어두운 변주(500mL)
