@@ -331,6 +331,7 @@ export const PRODUCTS: Product[] = [
     image: "/products/milk-180-bottle.webp",
     gallery: [
       { src: "/products/milk-180-bottle.webp", label: "정면", cut: true },
+      { src: "/products/milk-180-side.webp", label: "옆면", cut: true },
       { src: "/products/milk-180-info.webp", label: "뒷면", cut: true },
       { src: "/products/milk-180-label.webp", label: "표시사항" },
       { src: "/products/milk-180-nutrition.webp", label: "영양정보" },
@@ -455,6 +456,7 @@ export const PRODUCTS: Product[] = [
     image: "/products/yogurt-180-bottle.webp",
     gallery: [
       { src: "/products/yogurt-180-bottle.webp", label: "정면", cut: true },
+      { src: "/products/yogurt-180-side.webp", label: "옆면", cut: true },
       { src: "/products/yogurt-180-info.webp", label: "뒷면", cut: true },
       { src: "/products/yogurt-180-label.webp", label: "표시사항" },
       { src: "/products/yogurt-180-nutrition.webp", label: "영양정보" },
